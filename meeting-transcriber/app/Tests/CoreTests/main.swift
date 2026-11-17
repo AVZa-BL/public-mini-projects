@@ -70,7 +70,13 @@ expect(remarked.lines.count == 1 && remarked.lines[0].doubtful, "and greyed agai
 expect(DoubtSign.help(["no-speech"]) == "Doubtful: Whisper may have made this line up (no speech heard under it). It is kept: check it against the audio.", "the tooltip")
 expect(DoubtSign.describe(["future-sign", "loop"]) == "future-sign; a word or phrase over and over, back to back", "an unknown sign is shown as written")
 // Every sign mt.py writes has words here: constants.doubt_signs of shared/core_vectors.json ([sign, weight], from mt.py).
-let coreVectors = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../shared/core_vectors.json").standardized
+// #filePath is the path as swiftc was given it: relative in CI (Tests/CoreTests/main.swift, run from app/), so it is joined to
+// the working directory first. Four levels up from main.swift is meeting-transcriber/.
+let mainSource = #filePath
+let mainFile = (mainSource.hasPrefix("/") ? URL(fileURLWithPath: mainSource)
+    : URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(mainSource)).standardizedFileURL
+let coreVectors = mainFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent("shared").appendingPathComponent("core_vectors.json")
 if let data = try? Data(contentsOf: coreVectors), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
    let constants = json["constants"] as? [String: Any], let signs = constants["doubt_signs"] as? [[Any]] {
     let names = signs.compactMap { $0.first as? String }
