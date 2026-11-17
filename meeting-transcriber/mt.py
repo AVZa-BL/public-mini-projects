@@ -4214,7 +4214,10 @@ LOOP_WORDS = 4
 # recordings (1.16.0) a short thanks on a microphone track with no speech heard was made up 17 times of 17, and a line
 # QUIET_DB or more under the speech with no speech heard 4 times of 5 (1 unsure). That audit measured the level against
 # the whole track's speech; a chunk being decoded knows only its own. No speech heard alone is no sign: 7 real lines
-# there were quiet speech or a quiet TV.
+# there were quiet speech or a quiet TV. A line whose window is cut off by its chunk's start or end gets no verdict:
+# Silero starts each chunk afresh, and a window cut short can miss the speech under a line whose times are off. Run
+# over those recordings in fixed 30 s tiles, the two rules marked 11 more lines, only 5 of them made up; in 30 s windows
+# centred on each line they marked 6, all made up.
 NO_SPEECH_P = 0.35
 SPEECH_MARGIN_S = 0.5
 QUIET_DB = -20.0
@@ -4224,6 +4227,14 @@ QUIET_DB = -20.0
 FULL_WINDOW_S = 29.5
 FULL_WINDOW_WORDS = 20
 FULL_WINDOW = "a full-window line a retry in pieces gave again"
+# The retry's lines stand only when Whisper was sure enough of them: their mean log-probability (lines not marked made
+# up) is RETRY_LOGPROB or more, Whisper's own threshold for a failed decode (logprob_threshold in openai/whisper,
+# log_prob_threshold in faster-whisper). In those recordings the two retries that gave back the other side's speech
+# had means of -0.48 and -0.28; the one over speech in a language not on the list gave garbled lines at -2.14 (-1.81
+# with the listed languages only). Under it the full-window line stays marked made up and a note says the speech was
+# not recognised.
+RETRY_LOGPROB = -1.0
+FULL_WINDOW_UNSURE = "a full-window line over speech a retry in pieces did not recognise"
 
 
 def _has_word(text):
@@ -4598,7 +4609,8 @@ def _hear(lines, frames, start):
     """Puts the speech detector's verdict on the lines just decoded from a chunk starting at sample `start`, whose
     frames are `frames` (speech_frames; None: nothing is put): _sp, the highest speech probability from SPEECH_MARGIN_S
     before the line to SPEECH_MARGIN_S after its end (at least 0.3 s after its start), and _db, the line's level (the
-    energy mean of its frames) against the median level of the chunk's frames of probability 0.5 or more.
+    energy mean of its frames) against the median level of the chunk's frames of probability 0.5 or more. A line whose
+    window starts before the chunk or ends after it gets neither: the window is cut short where Silero has just started.
     screen_made_up uses them (made_up) and removes them."""
     import numpy as np
 
@@ -4608,11 +4620,14 @@ def _hear(lines, frames, start):
     speech = np.sort(db[:len(prob)][prob >= 0.5])
     reference = float(speech[len(speech) // 2]) if len(speech) else None
     step = 512 / RATE
+    length = len(prob) * step
     for line in lines:
         if "text" not in line:
             continue
         t0 = line["t"] - start / RATE
         t1 = max(line.get("end") or line["t"], line["t"] + 0.3) - start / RATE
+        if t0 - SPEECH_MARGIN_S < 0 or t1 + SPEECH_MARGIN_S > length:
+            continue                                   # cut off by the chunk's start or end: no verdict
         i, j = max(0, int((t0 - SPEECH_MARGIN_S) / step)), min(len(prob), int(np.ceil((t1 + SPEECH_MARGIN_S) / step)))
         if j > i:
             line["_sp"] = float(prob[i:j].max())
@@ -4638,7 +4653,10 @@ def _decode_again(engine, chunk, a, allowed, forced, speaker, first, context, mi
     or, when it finds fewer than two, the chunk's two halves cut at its quietest frame in the middle third. When the
     pieces give other words, they stand, each piece screened on its own: Whisper had put the short line in place of what
     was said. When what they give past the screening is the same words (outro_key) or nothing, `first` stands with its
-    full-window lines marked made up. Each piece is one more Whisper pass, only for such a chunk."""
+    full-window lines marked made up. When their lines not marked made up have a mean log-probability under
+    RETRY_LOGPROB (lines with none reported are not counted), `first` stands too, its full-window lines marked made up,
+    each followed by a note that the speech under it was not recognised. Each piece is one more Whisper pass, only for
+    such a chunk."""
     def words(lines):
         return outro_key({"text": " ".join(l["text"] for l in lines if "text" in l and not l.get("made_up"))})
 
@@ -4647,21 +4665,30 @@ def _decode_again(engine, chunk, a, allowed, forced, speaker, first, context, mi
     if len(pieces) < 2:
         cut = _quietest_cut(chunk, frames)
         pieces = [(0, cut), (cut, len(chunk))]
-    new = []
+    new, logprobs = [], []
     for ps, pe in pieces:
         piece = engine.analyse(chunk[ps:pe], detect=forced is None)
         segs, lang, conf, guess = decode_unit(engine, piece, allowed, forced)
         lines = segment_lines(segs, a + ps, lang, conf, guess, speaker)
+        known = [(l, l["_lp"]) for l in lines if l.get("_lp") is not None]   # screen_made_up removes _lp
         lines = screen_made_up(_hear(lines, frames, a), (a + pe) / RATE, context, mic)
+        logprobs += [lp for l, lp in known if not l.get("made_up")]
         if not lines:                                  # a piece that gave nothing is said, as in the adaptive re-cut
             lines = [{"t": round((a + ps) / RATE, 1), "note": f"speech not recognised for {round((pe - ps) / RATE)} s"}]
         new.extend(lines)
     said = words(new)
-    if not said or said == words(first):
+    again = not said or said == words(first)
+    unsure = not again and bool(logprobs) and sum(logprobs) / len(logprobs) < RETRY_LOGPROB
+    if again or unsure:
+        out = []
         for line in first:
+            out.append(line)
             if "text" in line and _full_window(line) and not line.get("made_up"):
-                line["made_up"] = FULL_WINDOW
-        return first
+                line["made_up"] = FULL_WINDOW_UNSURE if unsure else FULL_WINDOW
+                if unsure:                             # its span, up to the chunk's end (Whisper may time it past)
+                    span = min(line["end"], (a + len(chunk)) / RATE) - line["t"]
+                    out.append({"t": line["t"], "note": f"speech not recognised for {round(span)} s"})
+        return out
     return new
 
 

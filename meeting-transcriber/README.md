@@ -729,10 +729,16 @@ or call also asks the speech detector (Silero, the model that cuts the speech in
 a short thanks on your microphone (a recording's microphone or your side of a call, never the computer's sound) where it heard
 no speech, and a line 20 dB or more under the speech of its chunk where it heard none, are left out. In those ten recordings
 17 of 17 such thanks were made up, and 4 of 5 such quiet lines (the fifth unsure); a line where no speech is heard is no sign
-on its own, since 7 real lines there were quiet speech or a quiet TV. In any file, a line of 20 words or fewer that Whisper
+on its own, since 7 real lines there were quiet speech or a quiet TV. A line whose window (half a second before it to half a
+second after it) runs past its chunk's start or end gets no such verdict, since the detector starts each chunk afresh: run
+over those recordings in fixed 30 s pieces, the two checks marked 11 more lines, only 5 of them made up, against 6 of 6 in
+30 s windows centred on each line. In any file, a line of 20 words or fewer that Whisper
 spread over 29.5 s or more of its 30 s window (12 of 12 made up there, two of them in place of 30 s of the other side's
 clear speech) has its stretch decoded again in smaller pieces: what the pieces say stands; when they say the same words
-again, or nothing, the line is left out. The phones do not do these three checks yet. What still gets through:
+again, or nothing, the line is left out. It is left out too when Whisper was unsure of what the pieces say (their mean
+log-probability under -1.0, Whisper's own threshold for a failed decode), with a note that the speech was not recognised:
+the two retries that gave back the other side's speech scored -0.48 and -0.28, and one over speech in a language not on
+the list gave garbled lines at -2.14. The phones do not do these three checks yet. What still gets through:
 fluent or garbled sentences Whisper writes on wordless voice, song or murmur ("I don't understand.", "Gut, gut, gut, gut."),
 and a short thanks or goodbye at speaking speed; no measured sign tells them apart from real speech. The patterns (146,
 collected from those reports and from other projects' filters) are in `mt.py` above `segment_lines`, and the tests check them
@@ -1083,8 +1089,9 @@ sometimes gives instead of a translation when the source is noise ("It seems you
 1.16.0 leaves out more of what Whisper makes up (see *What Whisper makes up on noise is left out*): lines with no letter or
 digit, lines without duration and Romanian video phrases, and it cuts decode loops to three copies; the iPhone and Android apps
 do the same (`MadeUp.swift`, `MadeUp.kt`, with the new constants in `shared/made_up.json`).
-1.17.0 asks the speech detector what it heard under each line of a recording or call, and decodes again a short line
-Whisper spread over its whole window (see *What Whisper makes up on noise is left out*). The phone apps keep the rules of
+1.17.0 asks the speech detector what it heard under each line of a recording or call (no verdict for a line at its chunk's
+start or end), and decodes again a short line Whisper spread over its whole window, keeping what the pieces say only when
+Whisper was sure enough of it (see *What Whisper makes up on noise is left out*). The phone apps keep the rules of
 1.16.0: their speech detectors give no probability per frame.
 
 ## Tests
