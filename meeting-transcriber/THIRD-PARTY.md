@@ -69,7 +69,10 @@ While the switch is on:
    code 2 and an error naming what is missing. Where it shows only later (the model fails to load, too
    little memory during a live recording), the translation is left to the final pass, or left out with a note or an error.
 4. **Live translation** (`record --live --to`, `follow --to`, the app's *Also translate to* while recording) never queues
-   work for NLLB-200.
+   work for NLLB-200. A translation NLLB-200 made in personal use (live, in an unfinished recording's checkpoint, or kept
+   with a stored meeting's lines) is not reused, shown or written, whichever copy of NLLB-200 made it: the default, or
+   another that `MT_NLLB_MODEL` named then. A model counts as NLLB-200 when its repo id or folder name contains "nllb"
+   (case aside), or when it is this run's `MT_NLLB_MODEL`.
 5. **`prepare` and the app's setup** never fetch NLLB-200 (they do not in personal use either: NLLB-200 is fetched at its
    first use).
 6. **Translation with Claude** (without `--offline`) **and transcription are unaffected.**

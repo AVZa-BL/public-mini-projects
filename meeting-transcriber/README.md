@@ -1051,6 +1051,11 @@ While it is on, NLLB-200 is never downloaded, loaded or run:
   or left out with a note or an error.
 - Live translation (`record --live --to`, `follow --to`) never queues work for NLLB, and `prepare` and the app's setup never
   fetch it (they do not in personal use either: NLLB is fetched at its first use).
+- A translation NLLB made in personal use (live, in an unfinished recording's checkpoint, or kept with a stored meeting's
+  lines) is not reused, not shown in the window and not written to a translation file, whichever copy of NLLB-200 made it:
+  the default, or another that `MT_NLLB_MODEL` named then (such as `JustFrederik/nllb-200-distilled-600M-ct2-int8`). A
+  model counts as NLLB-200 when its repo id or folder name contains "nllb" (case aside), or when it is this run's
+  `MT_NLLB_MODEL`.
 - Translation with Claude (without `--offline`) and transcription are unaffected.
 - In business use the Mac app never starts a job that `mt.py` would refuse for it:
   - with **Business use** ticked, the *Offline model* menu offers Hy-MT3 and TranslateGemma only, and an earlier choice of
@@ -1077,7 +1082,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.17.0.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.17.1.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1097,6 +1102,9 @@ start or end), and decodes again a short line Whisper spread over its whole wind
 Whisper was sure enough of it and leaving out such a line from a piece itself (see *What Whisper makes up on noise is left
 out*). The phone apps keep the rules of
 1.16.0: their speech detectors give no probability per frame.
+1.17.1 tells NLLB-200's translations apart in business use whichever copy of NLLB-200 made them: before, a translation made
+in personal use with `MT_NLLB_MODEL` naming another copy (the 600M one) was still shown in the window and kept from an
+unfinished recording's checkpoint by a later business-use run with the default.
 
 ## Tests
 
