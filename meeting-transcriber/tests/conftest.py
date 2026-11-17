@@ -27,7 +27,10 @@ def _lock_files_of_its_own(monkeypatch, tmp_path_factory):
     and no live marker counted as this process's. Since 1.15.1 a processing job pauses while live.lock is held by another
     process, and every `record` holds it: a test must not wait for the real app's recording on this Mac, for another test
     run, or for a marker an earlier test left behind. No @@STAGE has been sent yet either, as in a new process (a job
-    that paused for a recording sends the one before the pause again)."""
+    that paused for a recording sends the one before the pause again), and no "Go on anyway" was asked (1.18.0)."""
     monkeypatch.setattr(mt, "LOCK_DIR", str(tmp_path_factory.mktemp("locks")))
     monkeypatch.setattr(mt, "_OWN_MARKERS", set())
     monkeypatch.setattr(mt, "_STAGE", [None])
+    monkeypatch.setattr(mt, "_GO_ON", mt.threading.Event())
+    monkeypatch.setattr(mt, "_WENT_ON", [])
+    monkeypatch.setattr(mt, "_HOLDERS_SEEN", [])

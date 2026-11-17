@@ -86,7 +86,12 @@ each line Hy-MT3 or TranslateGemma translates and between two NLLB batches; a sp
 first, and an online translation by Claude (network work, little load) goes on. The app holds the recording's lock for every
 recording, a call it records itself included, from Start to the end; a call's live transcription (`mt.py follow`) that the
 app left running when it crashed or quit lets go of that lock within about a second (and ends once the chunk it was decoding
-is done), so no job waits for it. In 1.15.0 the two ran together: under that load the microphone input could overflow, the audio it dropped was
+is done), so no job waits for it. Since 1.18.0 the pause says who records, found with `lsof` and `ps` (*Paused while a
+recording is in progress: mt.py record (process 4242, since 10:02)*; only the app, `mt.py record` and `mt.py follow` are
+named, and nothing else of a command line), and a recording nobody stops (one left running in Terminal) no longer holds the
+job for good: **Go on anyway** beside the job's Cancel (it asks first, and is not offered during the app's own recording) or
+`kill -USR1 <pid>` on the command line (stderr gives the pid) lets the job go on beside that recording; it waits again for a
+recording another process starts later. In 1.15.0 the two ran together: under that load the microphone input could overflow, the audio it dropped was
 missing, and Whisper could make up text where the pieces met. That is the likely cause (not proven on the reporting Mac) of a
 report that each later recording of one app session made up more text: the previous recording's transcription was still running. A recording started beside a running job takes half the cores (`MT_THREADS`); with both loaded,
 two speech models are in memory (about 3.5 GB with `large-v3-turbo`). The chime and the Dock bounce at the end of a job are
@@ -1082,7 +1087,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.17.1.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.18.0.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1105,6 +1110,9 @@ out*). The phone apps keep the rules of
 1.17.1 tells NLLB-200's translations apart in business use whichever copy of NLLB-200 made them: before, a translation made
 in personal use with `MT_NLLB_MODEL` naming another copy (the 600M one) was still shown in the window and kept from an
 unfinished recording's checkpoint by a later business-use run with the default.
+1.18.0 gives a way out of a pause that never ends: a job paused for a recording says which process records, and **Go on
+anyway** (or `kill -USR1 <pid>`) lets it go on beside that recording. Before, a recording nobody stopped held the job until
+it ended, and quitting the app did not help (the lock is let go only when the process that holds it ends).
 
 ## Tests
 

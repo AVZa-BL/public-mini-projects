@@ -242,6 +242,7 @@ final class ViewFlags: ObservableObject {
     @Published var renameFolder = ""
     @Published var confirmCancelRecording = false
     @Published var confirmCancelJob = false
+    @Published var confirmGoOn = false        // "Go on anyway" for a job paused for another process's recording
     @Published var showStored = false
     @Published var showTargetLanguages = false   // the "translate to" drop-down is open
     @Published var targetQuery = ""
@@ -1135,8 +1136,22 @@ struct ContentView: View {
 
     /// mt.py's stage while a final job waits for the live translation of a recording (one 7B translator at a time).
     static func pausedForLive(_ stage: String) -> Bool {
+        if RecordingPause.matches(stage) { return false }   // a recording's pause names processes, not the live translation
         let s = stage.lowercased()
         return (s.hasPrefix("paused") && s.contains("live")) || s.contains("waiting for the live translation")
+    }
+
+    /// "Go on anyway" while the job waits for a recording another process makes (a recording nobody stops held it for
+    /// good before 1.18.0); asked first, since that is what the pause protects the recording from.
+    private func goOnButton(_ stage: String) -> some View {
+        Button("Go on anyway") { flags.confirmGoOn = true }
+            .help("Let this job go on beside the recording another process makes")
+            .confirmationDialog("Go on beside that recording?", isPresented: $flags.confirmGoOn, titleVisibility: .visible) {
+                Button("Go On Anyway", role: .destructive) { runner.goOnBesideRecording() }
+                Button("Keep Waiting", role: .cancel) { }
+            } message: {
+                Text(RecordingPause.goOnMessage(stage))
+            }
     }
 
     private var jobCancelButton: some View {
@@ -1159,6 +1174,10 @@ struct ContentView: View {
                 HStack {
                     if let label = runner.queue.current?.label { Text(label).font(.headline) }
                     Spacer()
+                    // Only for another process's recording: beside the app's own one the job waits (Stop ends it).
+                    if state.kind != .setup && state.phase == .working && RecordingPause.matches(state.stage) && !runner.isRecording {
+                        goOnButton(state.stage)
+                    }
                     if state.kind != .setup { jobCancelButton }
                 }
             }
@@ -1251,12 +1270,14 @@ struct ContentView: View {
         }
         if state.chunks > 0 {
             ProgressView(value: state.fileFraction) {
-                Text(state.stage.isEmpty ? (state.checks["engine"] == "mlx" ? "Transcribing on the GPU (MLX)" : "Transcribing on the CPU") : state.stage)
+                Text(state.stage.isEmpty ? (state.checks["engine"] == "mlx" ? "Transcribing on the GPU (MLX)" : "Transcribing on the CPU")
+                     : RecordingPause.shown(state.stage, ownRecording: runner.isRecording))
             }
         } else {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(state.stage.isEmpty ? (state.kind == .translate ? "Translating…" : "Working…") : state.stage)
+                Text(state.stage.isEmpty ? (state.kind == .translate ? "Translating…" : "Working…")
+                     : RecordingPause.shown(state.stage, ownRecording: runner.isRecording))
             }
         }
         let text = state.progressText

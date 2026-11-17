@@ -438,6 +438,112 @@ def recording_elsewhere():
 _pause = time.sleep          # the wait between two looks at live.lock while paused (a test replaces it)
 PAUSE_POLL_S = 0.5           # how often a paused job looks whether the recording has ended
 PAUSED_TEXT = "Paused while a recording is in progress"
+# A way out of a pause that never ends (1.18.0). A recording nobody stops (an `mt.py record` left running in Terminal, or
+# one that lost its window) held a paused job for good, and restarting the app did not help: flock lets go only when the
+# holder ends. The pause now names who records (recording_holders), and SIGUSR1 (the window's "Go on anyway", kill -USR1
+# on the command line) lets the job go on beside that recording.
+HOLDERS_EVERY_S = 30         # how often a paused job (or one that went on beside a recording) looks again who records
+MARKER_COMMANDS = ("record", "follow")   # the mt.py commands that hold live.lock: record, and follow's live worker
+APP_HOLDER = re.compile(r"\.app/Contents/MacOS/MeetingTranscriber(?:\s|$)")   # the Mac app: it holds live.lock while it records
+GO_ON_TEXT = "Going on beside the recording, as asked"
+_GO_ON = threading.Event()   # set by SIGUSR1 (main installs on_go_on), cleared by pause_for_recording as a wait begins
+_WENT_ON = []                # [the processes this job went on beside: a set of ids, or None for any recording]
+_HOLDERS_SEEN = []           # [time.monotonic(), holders]: the last look of a job that went on (lsof is not run per line)
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def on_go_on(signum=None, frame=None):
+    """SIGUSR1 outside a recording (main installs it; record() has its own "Extend" while it records): a paused job goes on
+    beside the recording. Only a flag: pause_for_recording reads it at its next look, at most PAUSE_POLL_S later."""
+    _GO_ON.set()
+
+
+def _etime_seconds(text):
+    """ps's elapsed time, [[dd-]hh:]mm:ss, in seconds; None if it is not that."""
+    days, dash, clock = text.strip().rpartition("-")
+    try:
+        parts = [int(p) for p in clock.split(":")]
+        d = int(days) if dash else 0                 # int("") fails: "-1:00" is not a time
+    except ValueError:
+        return None
+    if not 2 <= len(parts) <= 3 or d < 0 or min(parts) < 0:
+        return None
+    h, m, s = ([0] + parts)[-3:]
+    return ((d * 24 + h) * 60 + m) * 60 + s
+
+
+def _mt_command(command_line):
+    """The mt.py command of a process's command line ("record" for `…/python3 …/mt.py record --name weekly`), or None
+    for a process that is not mt.py. The rest of the line (a meeting's name, a path) is never kept."""
+    tokens = command_line.split()
+    for i, token in enumerate(tokens):
+        if token == "mt.py" or token.endswith("/mt.py"):
+            rest = [t for t in tokens[i + 1:] if not t.startswith("-")]
+            return rest[0] if rest else ""
+    return None
+
+
+def recording_holders():
+    """The other processes that hold live.lock, as [(process id, what, start time or None)], found with lsof (who has the
+    file open) and ps (since when, and which program): "mt.py record" and "mt.py follow", the two commands that take the
+    marker (live_marker), and "the Meeting Transcriber app", which holds it from Start to the end of each recording it
+    makes (RecordingMarker; no start: the app's own is not its recording's). An mt.py of another command that lsof sees
+    only looks at the lock for an instant (live_running), and any other program is not a holder; both are left out.
+    Nothing but the command's name is kept from a command line. None when this cannot be told (Windows, no lsof, lsof or
+    ps failed or took over 5 s): the pause is then said without a name, as before 1.18.0."""
+    if sys.platform == "win32":
+        return None
+    import shutil
+    lsof = next((p for p in (shutil.which("lsof"), "/usr/sbin/lsof", "/usr/bin/lsof") if p and os.path.isfile(p)), None)
+    ps = next((p for p in (shutil.which("ps"), "/bin/ps", "/usr/bin/ps") if p and os.path.isfile(p)), None)
+    if not lsof or not ps:
+        return None
+    try:
+        found = subprocess.run([lsof, "-t", "-w", "--", str(lock_dir() / "live.lock")], capture_output=True, text=True,
+                               timeout=5)                # exit 1 and no output: nobody has it open
+        pids = sorted({int(p) for p in found.stdout.split() if p.isdigit()} - {os.getpid()})
+        holders = []
+        for pid in pids:                             # one ps per process: BSD and procps read a list of ids differently
+            row = subprocess.run([ps, "-o", "etime=,command=", "-p", str(pid)], capture_output=True, text=True,
+                                 timeout=5).stdout.strip().split(None, 1)
+            command = _mt_command(row[1]) if len(row) == 2 else None
+            if command in MARKER_COMMANDS:
+                age = _etime_seconds(row[0])
+                holders.append((pid, "mt.py " + command, None if age is None else time.time() - age))
+            elif command is None and len(row) == 2 and APP_HOLDER.search(row[1]):
+                holders.append((pid, "the Meeting Transcriber app", None))
+        return holders
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def holders_text(holders, now=None):
+    """Who records, for the stage and stderr: "mt.py record (process 4242, since 10:02)", several joined by "; ", the day
+    added when the start was not today. Never the word "live": the app reads a stage that begins "Paused" and holds
+    "live" as a wait for the live translation (ContentView.pausedForLive)."""
+    today = time.localtime(time.time() if now is None else now)
+
+    def since(started):
+        if started is None:
+            return ""
+        t = time.localtime(started)
+        day = "" if (t.tm_year, t.tm_yday) == (today.tm_year, today.tm_yday) else f"{t.tm_mday} {_MONTHS[t.tm_mon - 1]} "
+        return f", since {day}{t.tm_hour:02d}:{t.tm_min:02d}"
+    return "; ".join(f"{what} (process {pid}{since(started)})" for pid, what, started in holders)
+
+
+def _went_on_beside():
+    """Whether this job went on (SIGUSR1) beside the recordings that hold live.lock now: when none could be named, beside
+    any; else beside these processes, so a recording another process starts later holds the job again. Looked at again
+    at most every HOLDERS_EVERY_S (pause_for_recording runs before every line a 7B model translates)."""
+    if not _WENT_ON:
+        return False
+    if _WENT_ON[0] is None:
+        return True
+    if not _HOLDERS_SEEN or time.monotonic() - _HOLDERS_SEEN[0] >= HOLDERS_EVERY_S:
+        _HOLDERS_SEEN[:] = [time.monotonic(), recording_holders()]
+    holders = _HOLDERS_SEEN[1]
+    return bool(holders) and all(pid in _WENT_ON[0] for pid, _, _ in holders)
 
 
 def pause_for_recording(sampler=None):
@@ -446,22 +552,59 @@ def pause_for_recording(sampler=None):
     recording has the computer to itself. Before 1.15.1 the job went on beside it at half its GPU duty (its speaker
     separation and NLLB at full speed), and under that load the microphone input could overflow: audio was lost, the
     blocks around it spliced, and Whisper made things up there. Said once per wait as a STAGE (stderr without
-    MT_EVENTS); the stage before it is sent again when the job goes on. A translation model the job holds idle is let go
-    when the recording waits for it (hand_over_idle_llm). With the job's SysSampler, @@STAT sys says yield true
-    meanwhile. SIGTERM, SIGINT and the control channel's stop and cancel end the wait as they end the job. Never in the
-    recording's own process (recording_elsewhere), and never on Windows, where FileLock has no lock to see (no fcntl).
-    Returns whether it waited."""
+    MT_EVENTS), naming who records when it can (recording_holders: "Paused while a recording is in progress: mt.py
+    record (process 4242, since 10:02)"; looked at again every HOLDERS_EVERY_S, the stage sent again when that changed);
+    the stage before it is sent again when the job goes on. SIGUSR1 (on_go_on: the window's "Go on anyway") ends the
+    wait at once: the job goes on beside the processes it named, and waits again only for a recording another process
+    starts later; when none could be named, it goes on beside any recording for the rest of the job. A translation model
+    the job holds idle is let go when the recording waits for it (hand_over_idle_llm). With the job's SysSampler, @@STAT
+    sys says yield true meanwhile. SIGTERM, SIGINT and the control channel's stop and cancel end the wait as they end the
+    job. Never in the recording's own process (recording_elsewhere), and never on Windows, where FileLock has no lock to
+    see (no fcntl). Returns whether it waited."""
     if not recording_elsewhere():
+        _HOLDERS_SEEN.clear()                          # a recording that starts later is looked at afresh: a new process
         return False
+    if _went_on_beside():
+        return False
+    _GO_ON.clear()                                     # before the stage: the window offers "Go on anyway" once it has it
     before = _STAGE[0]
-    ev("STAGE", PAUSED_TEXT) if EVENTS else print(PAUSED_TEXT, file=sys.stderr, flush=True)
+    holders = recording_holders()
+    started = {pid: when for pid, _, when in holders or []}   # the first look's start: "since" stays put between looks
+
+    def stage_text():
+        named = holders_text([(pid, what, started.get(pid, when)) for pid, what, when in holders or []])
+        return f"{PAUSED_TEXT}: {named}" if named else PAUSED_TEXT
+    said = stage_text()
+    if EVENTS:
+        ev("STAGE", said)
+    else:
+        import signal
+        print(said, file=sys.stderr, flush=True)
+        if hasattr(signal, "SIGUSR1"):
+            print(f"To go on beside it now: kill -USR1 {os.getpid()} (Ctrl+C ends the job)", file=sys.stderr, flush=True)
     if EVENTS and sampler is not None:
         sampler.send(**{"yield": True})
+    went_on = False
+    looked = time.monotonic()
     while True:
         hand_over_idle_llm()
         if not recording_elsewhere():
             break
+        if _GO_ON.is_set():
+            went_on = True
+            beside = _WENT_ON[0] if _WENT_ON else set()
+            _WENT_ON[:] = [None if not holders or beside is None else beside | {pid for pid, _, _ in holders}]
+            _HOLDERS_SEEN[:] = [time.monotonic(), holders]
+            break
         _pause(PAUSE_POLL_S)
+        if time.monotonic() - looked >= HOLDERS_EVERY_S:
+            looked = time.monotonic()
+            holders = recording_holders()
+            for pid, _, when in holders or []:
+                started.setdefault(pid, when)
+            if stage_text() != said:
+                said = stage_text()
+                ev("STAGE", said) if EVENTS else print(said, file=sys.stderr, flush=True)
         if EVENTS and sampler is not None and sampler.due():
             sampler.send(**{"yield": True})
     if EVENTS and sampler is not None:
@@ -469,7 +612,7 @@ def pause_for_recording(sampler=None):
     if EVENTS:
         ev("STAGE", before or "")                     # "": the app's own words for the work (as before any stage)
     else:
-        print("The recording has ended: going on", file=sys.stderr, flush=True)
+        print(GO_ON_TEXT if went_on else "The recording has ended: going on", file=sys.stderr, flush=True)
     return True
 
 
@@ -967,7 +1110,7 @@ class Control:
             note(("cancel on stdin" if verb == "cancel" else "stdin ended") + " (MT_CONTROL=stdin): mt.py ends at once, "
                  "as on SIGTERM")
             self.terminate()
-        else:                                                 # SIGUSR1/SIGUSR2 are ignored outside record() too
+        else:                                                 # as SIGUSR1/SIGUSR2 outside record() (USR1: on_go_on)
             print(f"warning: {verb!r} does nothing now: only a running recording can be paused, resumed or extended",
                   file=sys.stderr, flush=True)
 
@@ -1378,7 +1521,7 @@ def _record(name, hours, device, system_device, live, notes, check):
                 toggles.append(time.monotonic())
         return act
     # The handlers go in before the slow imports: an "Extend" sent while the recorder is still starting must count, not kill it
-    # (main() ignores SIGUSR1 even earlier), and a Cancel must save what there is.
+    # (main() makes SIGUSR1 a harmless flag even earlier, on_go_on), and a Cancel must save what there is.
     previous = {}
     for sig_name, handler in (("SIGUSR1", on_extend), ("SIGUSR2", on_pause), ("SIGTERM", on_cancel), ("SIGHUP", on_cancel)):
         if hasattr(signal, sig_name):
@@ -6978,8 +7121,10 @@ def main():
     utf8_streams()
     import signal
     if hasattr(signal, "SIGUSR1"):
-        signal.signal(signal.SIGUSR1, signal.SIG_IGN)    # "Extend" before record() has its handler: ignored, not fatal (the default)
-        signal.signal(signal.SIGUSR2, signal.SIG_IGN)    # "Pause" likewise
+        # "Go on anyway" for a job paused for a recording (on_go_on: only a flag, so "Extend" before record() has its own
+        # handler is not fatal either, as the default would be); record() puts it back after its recording.
+        signal.signal(signal.SIGUSR1, on_go_on)
+        signal.signal(signal.SIGUSR2, signal.SIG_IGN)    # "Pause" before record() has its handler: ignored, not fatal
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--version", action="version", version="meeting-transcriber " + VERSION)
     sub = p.add_subparsers(dest="cmd", required=True)
