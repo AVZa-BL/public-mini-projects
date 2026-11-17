@@ -340,9 +340,9 @@ def _fake_model(monkeypatch):
 
 def test_translate_offline_groups_by_source_language_and_keeps_same_language_and_unknown_lines(monkeypatch, capsys):
     translator = _fake_model(monkeypatch)
-    doc = mt.parse_transcript("[00:00:01] [ru] privet mir. kak dela\n[00:00:02] [en] hello\n[00:00:03] [xx] ???\nplain\n")
+    doc = mt.parse_transcript("[00:00:01] [ru] privet mir. kak dela\n[00:00:02] [en] hello\n[00:00:03] [xx] zzz\nplain\n")
     out = mt.translate(doc, "English", offline=True)
-    assert out == ["Tprivet Tmir. Tkak Tdela", "hello", "???", "plain"]    # two sentences translated apart, the rest kept
+    assert out == ["Tprivet Tmir. Tkak Tdela", "hello", "zzz", "plain"]    # two sentences translated apart, the rest kept
     sources = {sentence[0] for tokens, _ in translator.calls for sentence in tokens}
     assert sources == {"rus_Cyrl"}                                        # only the Russian line was sent to the model
     assert all(prefix == [["eng_Latn"]] * len(prefix) for _, prefix in translator.calls)
@@ -3598,6 +3598,7 @@ def test_record_live_translates_each_line_as_it_appears_and_the_final_pass_reuse
     _content_vad(monkeypatch)
     engine = SecondEngine()
     translator = FakeTranslator()
+    monkeypatch.setattr(mt, "TR_MIN_LETTERS", 1)    # the fake lines ("t3", "u2-0") have one letter: here they stand for speech
     monkeypatch.setattr(mt, "get_engine", lambda: engine)
     monkeypatch.setattr(mt, "get_nllb", lambda **kw: (translator, FakeTokenizer()))
     monkeypatch.setattr(mt, "preflight", lambda *a, **k: None)
@@ -3675,15 +3676,15 @@ def test_the_final_translation_reuses_live_lines_made_the_same_way_only(monkeypa
             calls.append(kw["messages"][0]["content"].split("\n\n", 1)[1])
             return super().create(**kw)
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=Counting))
-    doc = {"lines": [{"t": 0.0, "lang": "ru", "conf": 1.0, "text": "a", "tr": {"English": "LIVE"}, "tr_of": "a", "tr_offline": False},
-                     {"t": 1.0, "lang": "ru", "conf": 1.0, "text": "b"},
-                     {"t": 2.0, "lang": "ru", "conf": 1.0, "text": "c", "tr": {"English": "OFFLINE"}, "tr_of": "c", "tr_offline": True}],
+    doc = {"lines": [{"t": 0.0, "lang": "ru", "conf": 1.0, "text": "aa", "tr": {"English": "LIVE"}, "tr_of": "aa", "tr_offline": False},
+                     {"t": 1.0, "lang": "ru", "conf": 1.0, "text": "bb"},
+                     {"t": 2.0, "lang": "ru", "conf": 1.0, "text": "cc", "tr": {"English": "OFFLINE"}, "tr_of": "cc", "tr_offline": True}],
            "translations": {}}
     assert mt.translate(doc, "English") == ["LIVE", "T0", "T1"]
-    assert calls == ["0|b\n1|c"], "only the lines not translated live with Claude were sent"
+    assert calls == ["0|bb\n1|cc"], "only the lines not translated live with Claude were sent"
     translator = FakeTranslator()
     monkeypatch.setattr(mt, "get_nllb", lambda **kw: (translator, FakeTokenizer()))
-    assert mt.translate(doc, "English", offline=True) == ["Ta", "Tb", "OFFLINE"], "offline reuses only what the offline model made"
+    assert mt.translate(doc, "English", offline=True) == ["Taa", "Tbb", "OFFLINE"], "offline reuses only what the offline model made"
 
 
 def test_follow_takes_the_live_translation_targets(monkeypatch, tmp_path):
@@ -3750,7 +3751,7 @@ def test_offline_live_translation_leaves_a_language_the_model_lacks_to_the_final
     translator = FakeTranslator()
     monkeypatch.setattr(mt, "get_nllb", lambda **kw: (translator, FakeTokenizer()))
     lines = [{"t": 0.0, "lang": "ru", "conf": 1.0, "text": "privet"}, {"t": 1.0, "lang": "en", "conf": 1.0, "text": "hi"},
-             {"t": 2.0, "lang": "xx", "conf": 1.0, "text": "???"}]
+             {"t": 2.0, "lang": "xx", "conf": 1.0, "text": "zzz"}]
     mt.translate_live(lines, ["English"], offline=True)
     assert lines[0]["tr"] == {"English": "Tprivet"} and lines[1]["tr"] == {"English": "hi"} and "tr" not in lines[2]
 
@@ -5192,6 +5193,7 @@ def _virtual_live(monkeypatch, tmp_path, minutes=10.0, d=0.3, t=6.0, tokens=30, 
     dict of what was shown and when (virtual seconds)."""
     clock = [0.0]
     _content_vad(monkeypatch)
+    monkeypatch.setattr(mt, "TR_MIN_LETTERS", 1)    # the fake lines ("t3", "u2-0") have one letter: here they stand for speech
     events = []
     monkeypatch.setattr(mt, "ev", lambda kind, *fields: events.append((clock[0], kind, fields)))
     monkeypatch.setattr(mt, "EVENTS", True)
@@ -5589,6 +5591,7 @@ def test_stop_leaves_translation_to_the_final_pass_and_caps_the_drain(monkeypatc
     import numpy as np
     clock = [0.0]
     _content_vad(monkeypatch)
+    monkeypatch.setattr(mt, "TR_MIN_LETTERS", 1)    # the fake lines ("t3", "u2-0") have one letter: here they stand for speech
     monkeypatch.setattr(mt, "EVENTS", False)
     engine = _VirtualEngine(clock, 6.0)
     audio = np.concatenate([np.concatenate([np.full(16000 * 6, k + 1, dtype="int16"), np.zeros(16000 * 2, dtype="int16")])
