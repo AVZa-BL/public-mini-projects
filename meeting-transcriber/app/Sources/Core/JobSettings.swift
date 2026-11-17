@@ -167,6 +167,70 @@ enum OfflineTranslator: String, CaseIterable, Identifiable {
     }
 }
 
+/// The Claude model that translates when "Translate offline" is unticked (mt.py --claude-model); the raw value is the
+/// API's model id. The cases in menu order are mt.py's CLAUDE_MODELS, the default first (a test keeps the two equal).
+/// Prices are the list prices per million tokens in and out (Anthropic's models overview, December 2026).
+enum ClaudeModel: String, CaseIterable, Identifiable {
+    case sonnet55 = "claude-sonnet-5-5"
+    case sonnet56 = "claude-sonnet-5-6"
+    case opus56 = "claude-opus-5-6"
+    case opus55 = "claude-opus-5-5"
+    case haiku55 = "claude-haiku-5-5"
+    case fable52 = "claude-fable-5-2"
+    var id: String { return rawValue }
+
+    /// mt.py's default (CLAUDE_DEFAULT): not passed.
+    static let standard = ClaudeModel.sonnet55
+
+    /// A stored choice this version does not know (a model taken out of the menu) counts as never picked.
+    static func initial(stored: String?) -> ClaudeModel {
+        return stored.flatMap { ClaudeModel(rawValue: $0) } ?? .standard
+    }
+
+    var label: String {
+        switch self {
+        case .sonnet55: return "Sonnet 5.5 (default)"
+        case .sonnet56: return "Sonnet 5.6"
+        case .opus56: return "Opus 5.6"
+        case .opus55: return "Opus 5.5"
+        case .haiku55: return "Haiku 5.5"
+        case .fable52: return "Fable 5.2"
+        }
+    }
+
+    static let retention = " It needs 30-day data retention on the API account: an account with zero data retention gets an error unless it is eligible."
+
+    var hint: String {
+        switch self {
+        case .sonnet55: return "Claude Sonnet 5.5, the default: $2 in, $10 out; it decides for itself when to think."
+        case .sonnet56: return "Claude Sonnet 5.6: fast, \"the best combination of speed and intelligence\" in Anthropic's words; it always thinks. $2 in, $10 out."
+        case .opus56: return "Claude Opus 5.6, the model Anthropic suggests starting with: moderate speed; it always thinks. $4 in, $20 out." + ClaudeModel.retention
+        case .opus55: return "Claude Opus 5.5: $4 in, $20 out."
+        case .haiku55: return "Claude Haiku 5.5, the fastest and cheapest, made for high-volume tasks: from $0.10 in, $0.50 out."
+        case .fable52: return "Claude Fable 5.2, made for demanding reasoning: moderate speed; it always thinks. $8 in, $40 out, the dearest." + ClaudeModel.retention
+        }
+    }
+}
+
+/// How long Claude thinks before it translates (mt.py --claude-effort). `.standard` sends none: the model's own default.
+enum ClaudeEffort: String, CaseIterable, Identifiable {
+    case standard = ""
+    case low
+    case medium
+    case high
+    case xhigh
+    case max
+    var id: String { return rawValue }
+
+    static func initial(stored: String?) -> ClaudeEffort {
+        return stored.flatMap { ClaudeEffort(rawValue: $0) } ?? .standard
+    }
+
+    var label: String { return self == .standard ? "Model's default" : rawValue }
+
+    static let hint = "Effort: how long Claude thinks before it translates. The model's default sends none (medium on Sonnet 5.6, Opus 5.6, Opus 5.5 and Haiku 5.5, high on Sonnet 5.5 and Fable 5.2). Higher is slower and costs more, as thinking is billed as output; at xhigh and max the live lines can come much later."
+}
+
 /// What the user chose in the window, and how it becomes mt.py's arguments and environment.
 struct JobSettings: Equatable {
     enum Mode: String, CaseIterable, Identifiable {
@@ -187,6 +251,8 @@ struct JobSettings: Equatable {
     var targets: [String] = []
     var offline = false          // translate on this Mac with the local model instead of with Claude
     var translator = OfflineTranslator.nllb   // which local model: NLLB-200, Hy-MT3 7B or TranslateGemma 12B (both on the Apple GPU)
+    var claudeModel = ClaudeModel.standard    // with Claude (not offline): mt.py --claude-model, unless the default
+    var claudeEffort = ClaudeEffort.standard  // and --claude-effort, unless the model's default
     var business = false         // business use (BusinessUse): MT_BUSINESS=1 for mt.py, and NLLB-200 is never passed
     var spoken: [String] = []    // languages spoken in the audio: none = detect any, one = forced, several = detect among them
     var granularity: Granularity = .auto
@@ -318,14 +384,18 @@ struct JobSettings: Equatable {
     /// The folder mt.py's results go to (MT_OUT): the chosen one, else the default.
     var resolvedOutputDir: String { return outputDir.isEmpty ? JobSettings.defaultOutputDir : outputDir }
 
-    /// `--to`, `--offline` and `--translator` for a translation (also the live one); none when offline translation is
-    /// blocked in business use (so NLLB-200, mt.py's default offline model, is never asked for then).
+    /// `--to`, `--offline` and `--translator` for a translation (also the live one), or with Claude `--claude-model` and
+    /// `--claude-effort` when they are not the defaults; none when offline translation is blocked in business use (so
+    /// NLLB-200, mt.py's default offline model, is never asked for then).
     private var translationArguments: [String] {
         var args: [String] = []
         let targets = translatedTargets
         if offline && !targets.isEmpty {
             args.append("--offline")
             if translator != .nllb { args += ["--translator", translator.rawValue] }   // NLLB is mt.py's default
+        } else if !targets.isEmpty {
+            if claudeModel != .standard { args += ["--claude-model", claudeModel.rawValue] }
+            if claudeEffort != .standard { args += ["--claude-effort", claudeEffort.rawValue] }
         }
         for target in targets { args += ["--to", target] }
         return args

@@ -17,6 +17,9 @@ final class Prefs: ObservableObject {
     @Published var themName: String { didSet { UserDefaults.standard.set(themName, forKey: "themName") } }
     @Published var offline: Bool { didSet { UserDefaults.standard.set(offline, forKey: "offline") } }
     @Published var translator: OfflineTranslator { didSet { UserDefaults.standard.set(translator.rawValue, forKey: "translator") } }
+    /// The Claude model and effort (ClaudeModel, ClaudeEffort), for a translation with Claude ("Translate offline" unticked).
+    @Published var claudeModel: ClaudeModel { didSet { UserDefaults.standard.set(claudeModel.rawValue, forKey: "claudeModel") } }
+    @Published var claudeEffort: ClaudeEffort { didSet { UserDefaults.standard.set(claudeEffort.rawValue, forKey: "claudeEffort") } }
     /// The "Business use" tick (BusinessUse): NLLB-200 is never used. Runner reads the same key for every process it starts.
     @Published var businessUse: Bool { didSet { UserDefaults.standard.set(businessUse, forKey: "businessUse") } }
     @Published var recordHours: Int { didSet { UserDefaults.standard.set(recordHours, forKey: "recordHours") } }
@@ -84,6 +87,8 @@ final class Prefs: ObservableObject {
         // Hy-MT3 on Apple silicon for a user who never picked a model; a stored choice is kept. The key is written only by
         // the picker (didSet does not run for this assignment in init), so this default is not stored as a choice.
         translator = OfflineTranslator.initial(stored: d.string(forKey: "translator"), appleSilicon: Runner.machine == "arm64")
+        claudeModel = ClaudeModel.initial(stored: d.string(forKey: "claudeModel"))
+        claudeEffort = ClaudeEffort.initial(stored: d.string(forKey: "claudeEffort"))
         businessUse = d.bool(forKey: "businessUse")                  // personal use unless chosen otherwise
         let hours = d.integer(forKey: "recordHours")
         recordHours = (1...8).contains(hours) ? hours : 4
@@ -210,6 +215,8 @@ final class Prefs: ObservableObject {
         // Hy-MT3 and TranslateGemma run on the Apple GPU only. No model in business use: NLLB stays here and is never passed
         // (JobSettings.offlineBlocked), so the meeting is not translated offline.
         s.translator = offlineModel ?? .nllb
+        s.claudeModel = claudeModel
+        s.claudeEffort = claudeEffort
         s.business = business
         s.plainLanguage = plainLanguage
         s.speakers = speakers
@@ -792,6 +799,23 @@ struct ContentView: View {
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                } else {
+                    // With Claude: which model, and how long it thinks (mt.py --claude-model, --claude-effort).
+                    HStack {
+                        Text("Claude model")
+                        Picker("", selection: $prefs.claudeModel) {
+                            ForEach(ClaudeModel.allCases) { Text($0.label).tag($0) }
+                        }
+                        .labelsHidden().frame(maxWidth: 220)
+                        Text("Effort")
+                        Picker("", selection: $prefs.claudeEffort) {
+                            ForEach(ClaudeEffort.allCases) { Text($0.label).tag($0) }
+                        }
+                        .labelsHidden().frame(maxWidth: 170)
+                    }
+                    Text(prefs.claudeModel.hint + " " + ClaudeEffort.hint)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(6)

@@ -66,7 +66,18 @@ BATCH = 80            # lines per translation request (keeps the reply well insi
 DATA = Path(os.environ.get("MT_HOME", Path(__file__).parent / "data"))
 VERSION = (Path(__file__).parent / "VERSION").read_text().strip()
 WHISPER = os.environ.get("MT_WHISPER_MODEL", "large-v3-turbo")
-CLAUDE = os.environ.get("MT_CLAUDE_MODEL", "claude-sonnet-5-5")
+# The Claude model that translates (--claude-model, MT_CLAUDE_MODEL): any model id the API knows. CLAUDE_MODELS are the
+# ones the Mac app's menu offers (ClaudeModel in JobSettings.swift: the two lists must stay equal), the default first.
+CLAUDE_DEFAULT = "claude-sonnet-5-5"
+CLAUDE_MODELS = (CLAUDE_DEFAULT, "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2")
+CLAUDE = os.environ.get("MT_CLAUDE_MODEL") or CLAUDE_DEFAULT
+# How long Claude thinks before it answers (--claude-effort, MT_CLAUDE_EFFORT; the API's output_config.effort). "" sends
+# none: the model's own default (medium on Sonnet 5.6, Opus 5.6, Opus 5.5 and Haiku 5.5, high on the others). At xhigh
+# and max the thinking may take far more tokens: the reply gets room for CLAUDE_LONG_TOKENS and is streamed (the SDK
+# refuses a request that long without streaming).
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+CLAUDE_LONG_EFFORTS = ("xhigh", "max")
+CLAUDE_TOKENS, CLAUDE_LONG_TOKENS = 16000, 64000
 # Offline translation: NLLB-200 (Meta, ~200 languages) converted for CTranslate2 by the OpenNMT project. The licence is
 # CC-BY-NC 4.0 (non-commercial). MT_NLLB_MODEL can name a smaller one, e.g. JustFrederik/nllb-200-distilled-600M-ct2-int8.
 NLLB = os.environ.get("MT_NLLB_MODEL", "OpenNMT/nllb-200-distilled-1.3B-ct2-int8")
@@ -111,6 +122,19 @@ def _cache_mb(value):
 
 
 MLX_CACHE_MB = _cache_mb(os.environ.get("MT_MLX_CACHE_MB"))   # the MLX buffer cache of a live process, at most
+
+
+def claude_effort(value, source="MT_CLAUDE_EFFORT"):
+    """An effort as CLAUDE_EFFORT keeps it: one of CLAUDE_EFFORTS, or "" (none sent: the model's default) for nothing,
+    "default" or anything else, the last with a warning (not a crash)."""
+    value = (value or "").strip().lower()
+    if value in ("", "default") or value in CLAUDE_EFFORTS:
+        return "" if value == "default" else value
+    print(f"{source}={value!r} is not an effort ({', '.join(CLAUDE_EFFORTS)}): the model's default is used", file=sys.stderr)
+    return ""
+
+
+CLAUDE_EFFORT = claude_effort(os.environ.get("MT_CLAUDE_EFFORT"))
 
 
 def _business_env(value):
@@ -3382,7 +3406,7 @@ class LiveTranslator:
         return self.use_llm or (self.business_off and llm_on())
 
     def model_name(self):
-        return CLAUDE if not self.offline else llm_repo() if self._gpu_model() else NLLB
+        return claude_label() if not self.offline else llm_repo() if self._gpu_model() else NLLB
 
     def set_state(self, state, **fields):
         changed = state != self.state
@@ -3865,7 +3889,7 @@ class LiveTranslator:
                 print(reply_note(1, llm_label(), job.target), file=sys.stderr)
             texts, by = [text], llm_repo()
         else:
-            texts, by = value, NLLB if job.kind == "nllb" else "claude"
+            texts, by = value, NLLB if job.kind == "nllb" else claude_by()
         ms = int(job.active * 1000)
         changed = False
         for line, text in zip(job.lines, texts):
@@ -6417,12 +6441,25 @@ def llm_translate(items, tgt, keep_engine=False, stats=None):
     return gemma_translate(items, tgt, keep_engine, stats), 0
 
 
+def claude_label():
+    """The Claude model and effort of this run as a log or telemetry says it: "claude-opus-5-6", "claude-opus-5-6 max"."""
+    return CLAUDE + (f" {CLAUDE_EFFORT}" if CLAUDE_EFFORT else "")
+
+
+def claude_by():
+    """What a Claude translation of this run is labelled with (tr_by, and the cache key unless it is "claude"): "claude"
+    for the default model at its own default effort, as every Claude translation was before 1.22.0, else claude_label().
+    So a live line, or a cached translation, is reused only when the same model at the same effort made it."""
+    return "claude" if (CLAUDE, CLAUDE_EFFORT) == (CLAUDE_DEFAULT, "") else claude_label()
+
+
 def line_translator(lang, target, offline, source=None):
-    """Which model translates a line into `target`: "claude", NLLB, TranslateGemma or Hy-MT3 (which give a line outside
-    their languages to NLLB). A live translation is reused at the end only when the same model made it. In business use
-    a line that would go to NLLB has none (None): no translation NLLB made is reused then either."""
+    """Which model translates a line into `target`: Claude (claude_by: the model and the effort), NLLB, TranslateGemma
+    or Hy-MT3 (which give a line outside their languages to NLLB). A live translation is reused at the end only when the
+    same model made it. In business use a line that would go to NLLB has none (None): no translation NLLB made is reused
+    then either."""
     if not offline:
-        return "claude"
+        return claude_by()
     if llm_on() and llm_pair(lang, target, source):
         return llm_repo()
     return None if business_use() else NLLB
@@ -6632,13 +6669,39 @@ def split_long(piece, tok, limit=200):
     return split_long(" ".join(words[:half]), tok, limit) + split_long(" ".join(words[half:]), tok, limit)
 
 
-def claude_translate(client, target, texts, stats=None):
-    """One request to Claude for a list of texts: ({n: translation}, complete); a text that did not come back is missing
-    from the dict (the caller keeps the original and says so). A text with too few letters (untranslatable) is not sent
-    and comes back as it is; a chat reply instead of a translation (not_a_reply) gives the original back. stats, when a
-    dict, counts both ("bare", "replies")."""
+def claude_message(client, content):
+    """One request to Claude (CLAUDE) with `content` as the user's message, at CLAUDE_EFFORT when one is chosen (none is
+    sent otherwise: the model's own default). At xhigh and max the reply gets room for CLAUDE_LONG_TOKENS, since the
+    thinking counts toward max_tokens, and is streamed, then read whole (get_final_message). A network failure is a
+    RuntimeError that says what to check, and so is an anthropic package too old to send an effort (before 0.78)."""
     import anthropic
 
+    kwargs = dict(model=CLAUDE, max_tokens=CLAUDE_TOKENS, messages=[{"role": "user", "content": content}])
+    if CLAUDE_EFFORT:
+        kwargs["output_config"] = {"effort": CLAUDE_EFFORT}
+    try:
+        if CLAUDE_EFFORT in CLAUDE_LONG_EFFORTS:
+            with client.messages.stream(**{**kwargs, "max_tokens": CLAUDE_LONG_TOKENS}) as stream:
+                return stream.get_final_message()
+        return client.messages.create(**kwargs)
+    except TypeError as e:                           # "unexpected keyword argument 'output_config'": an SDK before 0.78
+        if "output_config" not in str(e):
+            raise
+        raise RuntimeError(f"the installed anthropic package is too old to send an effort (--claude-effort {CLAUDE_EFFORT}): "
+                           "it needs 0.78 or newer. Run pip install -U \"anthropic>=0.78\" with the Python that runs mt.py, "
+                           "or leave the effort at the model's default") from e
+    except anthropic.APIConnectionError as e:
+        # The SDK's own text is just "Connection error."; the real reason (DNS, certificate, proxy, timeout) is the cause.
+        why = e.__cause__ or e
+        raise RuntimeError(f"cannot reach the Claude API: {type(why).__name__}: {why}. The transcript is saved; "
+                           f"check the network, VPN or proxy and run the translation again, or use --offline") from e
+
+
+def claude_translate(client, target, texts, stats=None):
+    """One request to Claude (claude_message: the chosen model and effort) for a list of texts: ({n: translation},
+    complete); a text that did not come back is missing from the dict (the caller keeps the original and says so). A
+    text with too few letters (untranslatable) is not sent and comes back as it is; a chat reply instead of a translation
+    (not_a_reply) gives the original back. stats, when a dict, counts both ("bare", "replies")."""
     got = {}
     sent = []                                        # the texts sent, as (index in texts, text)
     for n, t in enumerate(texts):
@@ -6650,20 +6713,12 @@ def claude_translate(client, target, texts, stats=None):
     if not sent:
         return got, True
     body = "\n".join(f"{k}|{t}" for k, (_, t) in enumerate(sent))
-    try:
-        msg = client.messages.create(
-            model=CLAUDE, max_tokens=16000,
-            messages=[{"role": "user", "content":
-                       f"Translate each numbered line into {target}. Output exactly one line per input, "
-                       f"in the form N|translation, nothing else. If a line is already in {target}, "
-                       f"copy it unchanged.\n\n{body}"}])
-    except anthropic.APIConnectionError as e:
-        # The SDK's own text is just "Connection error."; the real reason (DNS, certificate, proxy, timeout) is the cause.
-        why = e.__cause__ or e
-        raise RuntimeError(f"cannot reach the Claude API: {type(why).__name__}: {why}. The transcript is saved; "
-                           f"check the network, VPN or proxy and run the translation again, or use --offline") from e
+    msg = claude_message(client, f"Translate each numbered line into {target}. Output exactly one line per input, "
+                                 f"in the form N|translation, nothing else. If a line is already in {target}, "
+                                 f"copy it unchanged.\n\n{body}")
     # The reply is a list of blocks, and the first is not always the text: a model that thinks (Sonnet 5.5, the default,
-    # decides for itself when to) puts a thinking block first, which has no `text`. The lines are in the text blocks.
+    # decides for itself when to; Sonnet 5.6 and Opus 5.6 always do) puts a thinking block first, which has no `text`.
+    # The lines are in the text blocks.
     reply = "".join(b.text for b in msg.content if b.type == "text")
     back = dict(re.findall(r"^(\d+)\|(.*)$", reply, re.M))
     cut_off = msg.stop_reason in ("max_tokens", "refusal")
@@ -6723,7 +6778,8 @@ def translated_live(lines, target, offline, source=None):
     them (tr_made_by) and whose text is still the one translated (`tr_of`): a line the final pass changed (echo trimmed,
     decoded again) is translated anew. The exact model, not its family: a line another copy of NLLB-200 made is made
     again by this run's. In business use no line NLLB-200 made is reused, whichever copy made it: line_translator gives
-    no model (None) for a line that would go to NLLB, and "claude" or the 7B model's repo for the others."""
+    no model (None) for a line that would go to NLLB, and Claude's label (claude_by) or the 7B model's repo for the
+    others."""
     return {i: l["tr"][target] for i, l in enumerate(lines)
             if "text" in l and target in (l.get("tr") or {}) and l.get("tr_of") == l["text"]
             and tr_made_by(l, target) == line_translator(l.get("lang"), target, offline, source)}
@@ -6855,11 +6911,14 @@ def translate(doc, target, offline=False, source=None, checkpoint=None):
     """The target's text for every line (None for a note), cached in the doc by language code and model. A line
     translated live (`tr` on the line, made the same way) is not translated again. In business use a translation by
     TranslateGemma or Hy-MT3 has a key of its own: one made in personal use may hold NLLB's lines, and one made in business
-    use keeps some lines in the original."""
+    use keeps some lines in the original. Claude's key is the target alone for the default model at its default effort
+    (as before 1.22.0), else the target and claude_by(): another model or effort translates anew."""
     if offline and llm_on():
         key = f"{llm_code(target) or nllb_code(target) or target} [{llm_repo()}]" + (" business" if business_use() else "")
+    elif offline:
+        key = f"{nllb_code(target) or target} [{NLLB}]"
     else:
-        key = f"{nllb_code(target) or target} [{NLLB}]" if offline else target
+        key = target if claude_by() == "claude" else f"{target} [{claude_by()}]"
     cached = doc["translations"].get(key)
     if cached:
         return cached
@@ -7015,7 +7074,7 @@ def translate_texts(lines, target, offline=False, source=None):
 
 
 def translate_live(lines, targets, offline=False, source=None):
-    """Adds `tr` ({target: text}), `tr_of` (the text that was translated), `tr_by` (the model: "claude", NLLB,
+    """Adds `tr` ({target: text}), `tr_of` (the text that was translated), `tr_by` (the model: Claude's claude_by(), NLLB,
     TranslateGemma or Hy-MT3) and `tr_offline` to the spoken lines of one decoded chunk, one target after another; a
     line that got no translation into a target has none for it."""
     spoken = [l for l in lines if "text" in l]
@@ -7590,6 +7649,7 @@ def utf8_streams():
 def main():
     global TRANSLATOR                                    # --translator chooses the offline translator for this run
     global BUSINESS                                      # --business: business use for this run (as MT_BUSINESS=1)
+    global CLAUDE, CLAUDE_EFFORT                         # --claude-model and --claude-effort, for this run
     utf8_streams()
     import signal
     if hasattr(signal, "SIGUSR1"):
@@ -7618,6 +7678,14 @@ def main():
                              "is never downloaded, loaded or run; offline translation then needs --translator hy or gemma "
                              "(Apple silicon), and a line in a language that model lacks stays untranslated, with a note; "
                              "Claude and the transcription are unchanged")
+    claude_model_arg = dict(metavar="MODEL", default=None,
+                            help="the Claude model that translates (without --offline): any model id the API knows, such "
+                                 f"as {', '.join(CLAUDE_MODELS)}; default {CLAUDE_DEFAULT}, or MT_CLAUDE_MODEL")
+    claude_effort_arg = dict(choices=["default", *CLAUDE_EFFORTS], default=None,
+                             help="how long Claude thinks before it translates: default (none is sent, so the model's own "
+                                  "applies; or MT_CLAUDE_EFFORT), low, medium, high, xhigh or max. Higher is slower and costs "
+                                  "more (thinking is billed as output); at xhigh and max the reply is streamed, with room "
+                                  f"for {CLAUDE_LONG_TOKENS} tokens, and live lines come later")
     r = sub.add_parser("record", help="record from the microphone, then transcribe")
     r.add_argument("--name", help="a short name for the recording (becomes part of the folder and file names)")
     r.add_argument("--hours", type=float, default=4, help=f"stop by itself after this much recorded audio (default 4, at most {MAX_HOURS}; "
@@ -7651,6 +7719,7 @@ def main():
                    "subfolder of that folder named after the hour the recording began, yy-mm-dd hh, holding the audio too)")
     r.add_argument("--to", **to), r.add_argument("--offline", **offline), r.add_argument("--note", **note_arg)
     r.add_argument("--translator", **translator_arg), r.add_argument("--business", **business_arg)
+    r.add_argument("--claude-model", **claude_model_arg), r.add_argument("--claude-effort", **claude_effort_arg)
     c = sub.add_parser("call", help="transcribe a call from two recordings: your microphone and the other side (system audio)")
     c.add_argument("mic", help="the microphone recording")
     c.add_argument("system", help="the recording of what the computer played")
@@ -7666,6 +7735,7 @@ def main():
     c.add_argument("--diarizer", **diarizer_arg)
     c.add_argument("--to", **to), c.add_argument("--offline", **offline), c.add_argument("--note", **note_arg)
     c.add_argument("--translator", **translator_arg), c.add_argument("--business", **business_arg)
+    c.add_argument("--claude-model", **claude_model_arg), c.add_argument("--claude-effort", **claude_effort_arg)
     t = sub.add_parser("transcribe", help="transcribe audio (or video) files into text files")
     t.add_argument("files", nargs="+", help="audio or video files: mp3, m4a, wav, flac, ogg, opus, mp4, mov, mkv, webm, avi ... (a video's sound is used)")
     t.add_argument("--out", help="folder for the text files (default: next to each audio file)")
@@ -7678,17 +7748,20 @@ def main():
     t.add_argument("--track", type=int, help="audio track of a video with several (0 = first, the default)")
     t.add_argument("--to", **to), t.add_argument("--offline", **offline), t.add_argument("--note", **note_arg)
     t.add_argument("--translator", **translator_arg), t.add_argument("--business", **business_arg)
+    t.add_argument("--claude-model", **claude_model_arg), t.add_argument("--claude-effort", **claude_effort_arg)
     x = sub.add_parser("translate", help="translate transcript text files (the output of transcribe, or any text)")
     x.add_argument("files", nargs="+")
     x.add_argument("--out", help="folder for the translations (default: next to each file)")
     x.add_argument("--to", **{**to, "required": True}), x.add_argument("--offline", **offline)
     x.add_argument("--translator", **translator_arg), x.add_argument("--business", **business_arg)
+    x.add_argument("--claude-model", **claude_model_arg), x.add_argument("--claude-effort", **claude_effort_arg)
     x.add_argument("--from", dest="source", metavar="LANGUAGE",
                    help="language of lines that carry no [time] [lang] tag (needed with --offline for plain text)")
     s = sub.add_parser("show", help="print a stored transcript, optionally translated")
     s.add_argument("id", nargs="?", help="transcript id (default: latest)")
     s.add_argument("--to", metavar="LANGUAGE", help="e.g. English, Russian, Spanish"), s.add_argument("--offline", **offline)
     s.add_argument("--translator", **translator_arg), s.add_argument("--business", **business_arg)
+    s.add_argument("--claude-model", **claude_model_arg), s.add_argument("--claude-effort", **claude_effort_arg)
     fo = sub.add_parser("follow", help="transcribe one or two WAV files while they are still being written (the app's calls)")
     fo.add_argument("files", nargs="+", help="mic.wav [system.wav]")
     fo.add_argument("--into", metavar="FOLDER", required=True, help="the data folder of the recording")
@@ -7698,6 +7771,7 @@ def main():
     fo.add_argument("--to", **{**to, "help": "also translate every line live, into this language (repeat for several)"})
     fo.add_argument("--offline", **offline)
     fo.add_argument("--translator", **translator_arg), fo.add_argument("--business", **business_arg)
+    fo.add_argument("--claude-model", **claude_model_arg), fo.add_argument("--claude-effort", **claude_effort_arg)
     pr = sub.add_parser("prepare", help="check ffmpeg and download the speech model (once, before first use)")
     pr.add_argument("--business", **business_arg)           # prepare fetches no translation model, NLLB-200 least of all
     rn = sub.add_parser("rename", help="name the speakers of a stored meeting: rename <id|folder> \"Speaker 1=Anna\" ...")
@@ -7710,6 +7784,10 @@ def main():
         TRANSLATOR = a.translator
     if getattr(a, "business", False):
         BUSINESS = True
+    if (getattr(a, "claude_model", None) or "").strip():
+        CLAUDE = a.claude_model.strip()
+    if getattr(a, "claude_effort", None):
+        CLAUDE_EFFORT = claude_effort(a.claude_effort, "--claude-effort")
     if a.cmd in ("prepare", "show", *LONG_COMMANDS):
         compute_device()                                 # an unknown MT_DEVICE stops here, before anything long starts
     if control_wanted() and a.cmd in LONG_COMMANDS:
