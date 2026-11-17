@@ -17,7 +17,9 @@ The text of a transcript is what `fmt` and `render` write and what `parse_transc
 - `xx` is a Whisper language code: one of the 100 in [`languages.json`](languages.json), `yue`, `haw` and `jw` included.
 - A `?` after the code (`[de?]`) marks a guess. It is added when the line's `conf` is below 0.5 (`LOW_CONF`), or
   when the line has `guess: true` (a language outside the chosen ones that Whisper was sure of, or a chunk with no
-  language probabilities). A `conf` of exactly 0.5 has no `?`.
+  language probabilities). A `conf` of exactly 0.5 has no `?`. Since 1.19.0 an unlisted language that won below 0.95
+  (`unlisted_sure`) is checked against the likeliest chosen one (`decode_unit` in `core_vectors.json`): when that decode
+  is likelier, the line is in the chosen language with the first decision's `conf` and `guess: true`.
 - With a known speaker (not written by the phones in version 1): `[hh:mm:ss] [xx] <Speaker 1> text`.
 - A text that itself starts with `<` (Whisper's own `<laughs>`) gets U+200B, a zero-width space, in front of it when
   the line has no speaker. A reader removes it again, so it is never read as a speaker name.
@@ -103,6 +105,9 @@ Each meeting is a folder shaped like an mt.py data folder, so `mt.py list` and t
 
 - `t` and `end` are seconds from the start of `audio.wav`, as numbers.
 - `conf` is the probability of the line's language, rounded to 2 decimals; `guess` is there only when true.
+- mt.py's own `transcript.json` (1.19.0) can give a line `"island": {"lang", "conf", "text"}`: the line's first decode,
+  in a language heard nowhere else on its track, before it was decoded again in the track's main language. No file but
+  `transcript.json` shows it; the phones neither write nor need it, and a reader ignores keys it does not know.
 - The lines are in time order; a note and speech at the same second keep their order. Untimed notes (`"t": null`)
   come first. mt.py gives its own header notes `"t": 0` instead, and never sorts a phone's lines again.
 - `translations` is always `{}` on the phone: translations are in the `.txt` files.

@@ -445,6 +445,7 @@ def constants():
         "live_close_s": mt.LIVE_CLOSE_S,                                               # mt.py:33
         "split_conf": mt.SPLIT_CONF, "split_second": mt.SPLIT_SECOND,                  # mt.py:37-38
         "low_conf": mt.LOW_CONF, "unlisted_conf": mt.UNLISTED_CONF,                    # mt.py:54-55
+        "unlisted_sure": mt.UNLISTED_SURE,                                             # mt.py:56
         # speech_spans, mt.py:2335-2341: Silero VAD options; min_silence is the granularity's pause
         "vad": {"max_speech_s": mt.CHUNK_S if literal(mt.speech_spans, "max_speech_duration_s=CHUNK_S") else None,
                 "min_speech_ms": number(mt.speech_spans, "min_speech_duration_ms=250", int), "window_s": mt.VAD_WINDOW_S},
@@ -537,9 +538,10 @@ class FakeEngine:
 
 
 def decode_unit_vectors():
-    """decode_unit (mt.py:3470-3486): the language decision as decoding makes it, with the forced language of a single
-    spoken one (mt.py:2177: forced = the language when exactly one is listed) and the second decode of an unsure line
-    (conf below LOW_CONF and no guess: the runner-up is decoded too and the likelier one, by mean log-probability, kept)."""
+    """decode_unit and retry_language (mt.py): the language decision as decoding makes it, with the forced language of a
+    single spoken one (transcribe_lines: forced = the language when exactly one is listed) and the second decode of a
+    decision in doubt, after which the likelier decode, by mean log-probability, is kept: an unsure line (conf below
+    LOW_CONF and no guess: the runner-up) and an unlisted language that won under UNLISTED_SURE (the best listed one)."""
     cases = [
         ([["en", 0.97]], [], None, {"en": -0.2}),
         ([["en", 0.97]], ["ru"], "ru", {"ru": -0.5}),
@@ -558,6 +560,15 @@ def decode_unit_vectors():
         ([], ["de", "en"], None, {"de": -0.3}),
         ([["en", 0.5], ["de", 0.4]], [], None, {"en": -0.9, "de": -0.1}),
         ([["en", 0.495], ["de", 0.4]], [], None, {"en": -0.9, "de": -0.1}),
+        # an unlisted language that won (UNLISTED_CONF or more) under UNLISTED_SURE: the best listed one is decoded too
+        ([["fr", 0.8], ["en", 0.1]], ["en", "ru"], None, {"fr": -0.2, "en": -0.3}),
+        ([["fr", 0.8], ["ru", 0.15]], ["en", "ru"], None, {"fr": -0.3, "ru": -0.3}),
+        ([["fr", 0.7], ["en", 0.2]], ["en", "de"], None, {"fr": -0.5, "en": -0.4}),
+        ([["fr", 0.944], ["de", 0.05]], ["en", "de"], None, {"fr": -0.5, "de": -0.4}),
+        ([["fr", 0.949], ["de", 0.05]], ["en", "de"], None, {"fr": -0.5, "de": -0.4}),
+        ([["fr", 0.95], ["en", 0.05]], ["en", "ru"], None, {"fr": -0.9, "en": -0.1}),
+        ([["fr", 0.85], ["en", 0.1]], ["en", "de"], None, {"fr": -0.6}),
+        ([["fr", 0.85], ["en", 0.1]], ["en", "de"], None, {"en": -0.8}),
     ]
     out = []
     for probs, allowed, forced, logprob in cases:
@@ -860,7 +871,7 @@ ABOUT = {
     "choose_language": "probs: Whisper's [code, probability] for the chunk, best first; allowed: the languages spoken, [] for any",
     "best_allowed": "as choose_language; a tie goes to the language listed first",
     "runner_up": "the likeliest allowed language other than lang, or null",
-    "decode_unit": "the decision as decoding makes it: forced is the one language listed (else null; conf 1.0, no detection); logprob: the mean log-probability a decode in that language gives (a language not given decodes to nothing); decoded: the languages decoded, in order; with conf below low_conf and no guess the runner-up (allowed has several) or Whisper's second language (allowed empty) is decoded too and the likelier kept",
+    "decode_unit": "the decision as decoding makes it: forced is the one language listed (else null; conf 1.0, no detection); logprob: the mean log-probability a decode in that language gives (a language not given decodes to nothing); decoded: the languages decoded, in order; with conf below low_conf and no guess the runner-up (allowed has several) or Whisper's second language (allowed empty) is decoded too and the likelier kept; an unlisted language that won (a guess, allowed has several) with conf below constants.unlisted_sure: the best allowed language is decoded too and the likelier kept; conf and guess stay those of the first decision",
     "group_spans": "VAD speech spans [start, end] in samples to chunks [a, b] in samples",
     "segment_lines": "decoded segments (seconds from the chunk start a, in samples) to transcript lines; logprob, temp and cr travel as _lp, _temp, _cr for the made-up screen, which removes them",
     "hms": "the time of a line or note: whole seconds, cut, hours with two or more digits",

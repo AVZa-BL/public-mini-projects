@@ -24,6 +24,7 @@ class LanguagesTest {
         assertEquals(LanguageRule.UNLISTED_CONF, table.unlistedConf)
         assertEquals(LanguageRule.LOW_CONF, core["constants"]["low_conf"].double)
         assertEquals(LanguageRule.UNLISTED_CONF, core["constants"]["unlisted_conf"].double)
+        assertEquals(LanguageRule.UNLISTED_SURE, core["constants"]["unlisted_sure"].double)
     }
 
     @Test
@@ -66,7 +67,7 @@ class LanguagesTest {
     @Test
     fun decodeUnit() {
         val vectors = core["decode_unit"].array
-        assertEquals(17, vectors.size)
+        assertEquals(25, vectors.size)
         for (v in vectors) {
             val logprob = v["logprob"].obj.mapValues { it.value.double!! }
             val decoded = ArrayList<String>()

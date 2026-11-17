@@ -566,12 +566,20 @@ def test_transcribe_detects_among_all_languages_by_default(monkeypatch, tmp_path
 
 
 def test_transcribe_with_several_languages_keeps_a_sure_unlisted_language_as_a_guess(monkeypatch, tmp_path):
+    monkeypatch.setattr(FakeWhisper, "DETECT", [("de", {"de": .97, "en": .02, "ru": .01}), *FakeWhisper.DETECT[1:]])
     doc, model = _run_transcribe(monkeypatch, tmp_path, "ru, en")
-    assert [(l["lang"], l["conf"]) for l in doc["lines"]] == [("de", 0.9), ("ru", 0.8), ("en", 0.95)]
+    assert [(l["lang"], l["conf"]) for l in doc["lines"]] == [("de", 0.97), ("ru", 0.8), ("en", 0.95)]
     assert doc["lines"][0]["text"].endswith("-de") and doc["lines"][0]["guess"]   # German was not listed, but Whisper is sure: kept
-    assert model.calls == [(1, None, "de"), (2, None, "ru"), (3, None, "en")]     # no second pass
+    assert model.calls == [(1, None, "de"), (2, None, "ru"), (3, None, "en")]     # UNLISTED_SURE or more: no second pass
     assert mt.fmt(doc["lines"][0]) == "[00:00:00] [de?] chunk1-de"    # shown as a guess, in its own language
     assert "guess" not in doc["lines"][1] and doc["lines"][1]["end"] == 22.0
+
+
+def test_transcribe_decodes_an_unlisted_language_under_unlisted_sure_in_the_best_listed_one_too(monkeypatch, tmp_path):
+    doc, model = _run_transcribe(monkeypatch, tmp_path, "ru, en")      # German at 0.9: not listed, under UNLISTED_SURE
+    assert model.calls == [(1, None, "de"), (1, "en", "en"), (2, None, "ru"), (3, None, "en")]   # English: the likeliest listed
+    assert [(l["lang"], l["conf"]) for l in doc["lines"]] == [("de", 0.9), ("ru", 0.8), ("en", 0.95)]   # a tie keeps German
+    assert mt.fmt(doc["lines"][0]) == "[00:00:00] [de?] chunk1-de"
 
 
 def test_transcribe_with_several_languages_falls_back_to_the_likeliest_listed_one_when_unsure(monkeypatch, tmp_path):
@@ -602,6 +610,49 @@ def test_choose_language_rules():
     assert mt.choose_language([("en", .6), ("de", .3)], ["ru", "en"]) == ("en", 0.6, False)      # listed: taken as is
     assert mt.choose_language([("de", .9)], []) == ("de", 0.9, False)                           # no list: anything goes
     assert mt.choose_language(None, ["ru"]) == ("ru", 0.0, True)
+
+
+class Decodes:
+    """An engine whose decode in a language gives one segment of the given mean log-probability (none for a language
+    not given), recording the languages asked for."""
+    def __init__(self, logprob):
+        self.logprob, self.asked = logprob, []
+
+    def decode(self, state, lang):
+        self.asked.append(lang)
+        return [{"start": 0.0, "end": 1.0, "text": lang, "logprob": self.logprob[lang]}] if lang in self.logprob else []
+
+
+@pytest.mark.parametrize("p, logprob, asked, kept", [
+    (0.8, {"ro": -0.6, "en": -0.3}, ["ro", "en"], "en"),     # under UNLISTED_SURE: the listed decode is likelier
+    (0.8, {"ro": -0.3, "en": -0.6}, ["ro", "en"], "ro"),     # the unlisted decode is likelier: its words stay
+    (0.8, {"ro": -0.4, "en": -0.4}, ["ro", "en"], "ro"),     # a tie keeps the first decision
+    (0.7, {"ro": -0.6, "en": -0.3}, ["ro", "en"], "en"),     # UNLISTED_CONF itself is checked
+    (0.94, {"ro": -0.6, "en": -0.3}, ["ro", "en"], "en"),
+    (0.95, {"ro": -0.6, "en": -0.3}, ["ro"], "ro"),          # UNLISTED_SURE and over: decoded once, as before
+    (0.99, {"ro": -0.6, "en": -0.3}, ["ro"], "ro"),
+    (0.8, {"ro": -0.6}, ["ro", "en"], "ro"),                 # a listed decode that gives nothing loses
+])
+def test_an_unlisted_language_under_unlisted_sure_is_checked_against_the_best_listed_one(p, logprob, asked, kept):
+    engine = Decodes(logprob)
+    state = SimpleNamespace(probs=[("ro", p), ("en", round(0.9 - p, 2) if p < 0.9 else 0.01), ("de", 0.005)])
+    segs, lang, conf, guess = mt.decode_unit(engine, state, ["en", "de"], None)
+    assert engine.asked == asked and lang == kept and [s["text"] for s in segs] == [kept]
+    assert (conf, guess) == (round(p, 2), True)              # the first decision's: the line keeps its ? tag
+    assert mt.UNLISTED_CONF < mt.UNLISTED_SURE <= 1
+
+
+def test_the_likelihood_check_leaves_forced_listed_and_only_listed_decisions_alone(monkeypatch):
+    for probs, allowed, forced in [([("ro", .8), ("en", .1)], ["en"], "en"),          # one language: forced
+                                   ([("en", .8), ("ro", .1)], ["en", "de"], None),    # a listed language won
+                                   ([("ro", .8), ("en", .1)], [], None)]:             # no list: nothing is unlisted
+        engine = Decodes({"ro": -0.9, "en": -0.1, "de": -0.1})
+        mt.decode_unit(engine, SimpleNamespace(probs=probs), allowed, forced)
+        assert len(engine.asked) == 1, (probs, allowed, forced)
+    monkeypatch.setenv("MT_ONLY_LISTED", "1")                # the unlisted language never won: the listed one, once
+    engine = Decodes({"ro": -0.1, "en": -0.9})
+    assert mt.decode_unit(engine, SimpleNamespace(probs=[("ro", .8), ("en", .1)]), ["en", "de"], None)[1:] == ("en", 0.1, True)
+    assert engine.asked == ["en"]
 
 
 def test_only_listed_keeps_a_sure_unlisted_language_out(monkeypatch):

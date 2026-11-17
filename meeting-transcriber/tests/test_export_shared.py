@@ -261,6 +261,7 @@ def test_core_vectors_have_every_section():
     assert (c["rate"], c["chunk_s"], c["min_s"], c["live_close_s"]) == (mt.RATE, mt.CHUNK_S, mt.MIN_S, mt.LIVE_CLOSE_S)
     assert {k: tuple(v) for k, v in c["granularity"].items()} == mt.GRANULARITY
     assert (c["split_conf"], c["split_second"], c["unlisted_conf"], c["zwsp"]) == (mt.SPLIT_CONF, mt.SPLIT_SECOND, mt.UNLISTED_CONF, ZWSP)
+    assert c["unlisted_sure"] == mt.UNLISTED_SURE
     assert c["transcript_line"] == mt.LINE.pattern and c["note_line"] == mt.NOTE_LINE.pattern
 
 

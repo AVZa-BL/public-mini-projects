@@ -633,20 +633,43 @@ choose the languages that occur (all of Whisper's, with a search field) to restr
 - **Several languages:** Whisper detects the language of each chunk as before, and a chosen language wins unless Whisper is sure
   (70 % or more) that the chunk is in a language you did **not** list: then that language is kept and the line is tagged with a `?`,
   e.g. `[de?]`, so the words stay German instead of being turned by Whisper into a listed language; the `?` is your cue to add the
-  language. When Whisper is unsure, the likeliest chosen language is used, and below 50 % the runner-up is decoded as well and the
-  better fit kept. Tested on a synthetic English, Russian and German recording: all three listed gave all three tags; with German
-  left out, its line became `[de?]` in German.
+  language. Since 1.19.0, between 70 % and 95 % the chunk is also decoded in the likeliest listed language, and the decode
+  Whisper finds likelier (mean log-probability; the unlisted one on a tie) is kept, still tagged `?`; from 95 % the unlisted
+  language wins outright. The reason: one recording with English and German listed, judged line by line from the text (without
+  listening), had 45 lines in an
+  unlisted language between 70 % and 97 %, of which 20 were in the wrong language, 2 made up and 6 real (17 unclear), while 4 of
+  the 6 at 97 % or more were real. One recording only: not yet measured again with the check. When Whisper is unsure, the
+  likeliest chosen language is used, and below 50 % the runner-up is decoded as well and the better fit kept. Tested on a
+  synthetic English, Russian and German recording: all three listed gave all three tags; with German left out, its line became
+  `[de?]` in German.
 - **Only the listed languages** (`MT_ONLY_LISTED=1`, since 1.15.2, off by default): a language you did not list never wins, however
   sure Whisper is; the chunk is decoded in the likeliest listed language and tagged with a `?`. This is for the text Whisper makes
   up on noise or silence, which often comes in a language nobody spoke (in one user's 51 meetings, 32 of 34 Romanian lines were
   made up). The cost: a real line in an unlisted language is turned by Whisper into a listed one. For the Mac app, set it once in
   Terminal and restart the app: `launchctl setenv MT_ONLY_LISTED 1` (until the next log-in; `launchctl unsetenv MT_ONLY_LISTED`
   turns it off), and choose the spoken languages in the drop-down above.
-- **One language:** forced for the whole recording, whatever is really spoken (a recording that switches languages comes out
-  wrong). **None (the default):** all languages, detected per chunk; below 50 % Whisper's own second choice is decoded as well and
-  the better fit kept, and the line is tagged `?`.
+- **One language:** forced for the whole recording, whatever is really spoken: speech in another language comes out garbled or
+  translated, and what Whisper makes up on noise comes in that language too, with confidence 1.0, so no `?` shows it. Since
+  1.19.0 the job says so at the start (a note in the app, a line on stderr in Terminal), and the app's Start window shows the
+  warning in orange. What appears to be one noisy room recording, transcribed twice (inferred from identical lines at identical
+  times), had 68 % of its lines judged bad with its main language forced and 31 % with no language set; an English call forced
+  to English had 9 bad lines of 188. **None (the default):** all languages, detected per chunk; below 50 % Whisper's own second
+  choice is decoded as well and the better fit kept, and the line is tagged `?`.
+- **A line in a language heard nowhere else** (1.19.0): at the end of each track (a call's two sides apart), a line in a language
+  outside the track's main ones (the most spoken languages, by speaking time, until they cover 95 %) whose neighbours on both
+  sides are in other languages is decoded again in the main language Whisper finds likeliest on that line's audio (its time and
+  0.25 s either side), and that version stands. The first decode stays in `transcript.json` (`"island": {"lang", "conf",
+  "text"}`); no other file shows it, and a note says how many lines were decoded again. The new words are screened like any line;
+  if all they are is made up, the line is left out with the made-up lines, and if the main language gives nothing, the line keeps
+  its first decode, tagged `?`. The line's confidence is the main language's own probability on that audio, so it is often
+  tagged `?` too. This holds for a listed language as well, and not with one language set (nothing differs then). In one user's
+  meetings, judged line by line from the text (without listening; main languages counted over the whole recording, both sides
+  of a call together), 70 lines were such islands: 37 in the wrong language, 5 made up, 2 misheard, 8 real and 18
+  unclear, so about one in nine is a real line in another language that comes out in the main language (garbled or
+  translated); its own words are the `island` text. The phone apps do not do this yet.
 - **Cost:** every chunk is encoded once (the language probabilities and the decoding share that pass); only a chunk Whisper is
-  unsure about (below 50 %) is decoded a second time, in the runner-up language.
+  unsure about (below 50 %), or a chunk an unlisted language won below 95 %, is decoded a second time; each island line costs
+  one more short pass at the end.
 - Names and codes are checked before anything starts. Whisper has no Zulu (it can be a translation language, not a spoken one).
 
 ## While it works, and what the transcript tells you
@@ -1087,7 +1110,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.18.0.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.19.0.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1113,6 +1136,10 @@ unfinished recording's checkpoint by a later business-use run with the default.
 1.18.0 gives a way out of a pause that never ends: a job paused for a recording says which process records, and **Go on
 anyway** (or `kill -USR1 <pid>`) lets it go on beside that recording. Before, a recording nobody stopped held the job until
 it ended, and quitting the app did not help (the lock is let go only when the process that holds it ends).
+1.19.0 doubts Whisper's language guess where it most often fails (see *Languages spoken in the recording*): an unlisted
+language that won a chunk below 95 % is checked against the likeliest listed one (the phone apps do the same), a line in a
+language heard nowhere else on its track is decoded again in the track's main language, and a job with one language set says
+that everything is then written in it.
 
 ## Tests
 
