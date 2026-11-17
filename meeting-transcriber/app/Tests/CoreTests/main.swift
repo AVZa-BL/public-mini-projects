@@ -1534,7 +1534,7 @@ do {
     expect(RecordingPause.goOnMessage(named).hasPrefix("The recording is made by mt.py record (process 4242, since 10:02). ")
            && RecordingPause.goOnMessage(plain).hasPrefix("Which process records could not be told. "),
            "recording pause: Go on anyway says who records, or that it cannot tell")
-    expect(RecordingPause.goOnMessage(named).contains("lose audio") && RecordingPause.goOnMessage(named).contains("waits again"),
+    expect(RecordingPause.goOnMessage(named).contains("loses audio") && RecordingPause.goOnMessage(named).contains("waits again"),
            "recording pause: Go on anyway says the risk and that a new recording holds the job again")
     // Never taken for the live translation's wait (ContentView.pausedForLive reads "paused" and "live"): mt.py never puts
     // "live" in the names; the app also leaves this pause out by name.

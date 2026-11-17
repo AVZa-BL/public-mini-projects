@@ -500,11 +500,13 @@ def test_the_holder_is_named_by_command_process_and_start_and_never_with_the_wor
 
 @flock
 @lsof
-def test_the_processes_that_hold_live_lock_are_found_and_only_mt_py_record_or_follow_counts(tmp_path):
+def test_the_processes_that_hold_live_lock_are_found_and_only_mt_py_record_or_follow_counts(tmp_path, monkeypatch):
     """Real processes, lsof and ps: a stand-in `mt.py record` (a script named mt.py that takes live.lock shared, as a
     recording does), and an `mt.py transcribe` and another program that have the file open too (a job's probe does, for
     an instant). Only the recording is named, with nothing of its command line but "mt.py record" (its meeting's name
-    stays out), and with its start; this process itself is never listed."""
+    stays out), and with its start; this process itself is never listed. A narrow COLUMNS (a CI runner's) must not cut
+    the command line before "mt.py record": ps is asked for all of it (-ww)."""
+    monkeypatch.setenv("COLUMNS", "40")
     folder = tmp_path / "bin"
     folder.mkdir()
     holder = ("import fcntl, os, sys, time\n"

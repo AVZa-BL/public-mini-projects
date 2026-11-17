@@ -504,7 +504,9 @@ def recording_holders():
         pids = sorted({int(p) for p in found.stdout.split() if p.isdigit()} - {os.getpid()})
         holders = []
         for pid in pids:                             # one ps per process: BSD and procps read a list of ids differently
-            row = subprocess.run([ps, "-o", "etime=,command=", "-p", str(pid)], capture_output=True, text=True,
+            # -ww: the whole command line; without it both cut it to COLUMNS or the terminal (80 on a CI runner), and a long
+            # path to python leaves "mt.py record" out of what is left.
+            row = subprocess.run([ps, "-ww", "-o", "etime=,command=", "-p", str(pid)], capture_output=True, text=True,
                                  timeout=5).stdout.strip().split(None, 1)
             command = _mt_command(row[1]) if len(row) == 2 else None
             if command in MARKER_COMMANDS:
