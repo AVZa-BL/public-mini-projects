@@ -12,7 +12,8 @@ import java.util.zip.Deflater
 // _stretched (3843-3852), _overhangs (3855-3858), _failed (3861-3867), made_up (3870-3896), _trim_credits
 // (3899-3917), screen_made_up (3920-3941), without_made_up (3944-3945), outro_key and is_outro (3948-3956),
 // drop_repeated_outros (3962-3970), mark_repeated_outros (3973-3998), and the final pass of transcribe_lines
-// (2261-2264, 2297-2301).
+// (2261-2264, 2297-2301). Added in 1.16.0: _has_word (mt.py:4208-4211), _no_duration (4214-4217) and _cut_loops
+// (4220-4245).
 //
 // Matching follows made_up.json's "flags": the text matched is the match key (NFKC, runs of white space made one space,
 // ends trimmed, U+0130 and U+0131 read as "i", U+00DF and U+1E9E as U+E000), and every pattern of "lists" is
@@ -70,12 +71,17 @@ data class MadeUpConstants(
     val failedCompression: Double,
     val repeatTimes: Int,
     val lowConf: Double,
+    val noDurationS: Double,
+    val loopTimes: Int,
+    val loopKeep: Int,
+    val loopWords: Int,
 ) {
     companion object {
         fun fromJson(v: Json) = MadeUpConstants(
             v["overhang_s"].double!!, v["stretched_min_s"].double!!, v["stretched_factor"].double!!,
             v["letters_per_s"].double!!, v["wide_per_s"].double!!, v["wide_chars"].string!!, v["failed_logprob"].double!!,
             v["failed_compression"].double!!, v["repeat_times"].int!!, v["low_conf"].double!!,
+            v["no_duration_s"].double!!, v["loop_times"].int!!, v["loop_keep"].int!!, v["loop_words"].int!!,
         )
     }
 }
@@ -102,6 +108,8 @@ class MadeUpRules private constructor(
         const val INITIAL_GUARD = """(?:^|\s)\w$"""
         const val WIDE_CHARS = "[\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af]"
         val ORDER = listOf("caption|always", "media", "doubtful", "meeting", "short")
+        const val WORD_CHAR = """[^\W_]"""
+        const val LOOP_SPLIT = "str.split"
 
         fun parse(text: String, engine: RegexEngine = RegexEngine.current()): MadeUpRules {
             val v = Json.parse(text)
@@ -109,6 +117,8 @@ class MadeUpRules private constructor(
             if (schema != 1) throw MadeUpException("made_up.json: schema $schema, expected 1")
             if (v["sentence_split"].string != SENTENCE_SPLIT) throw MadeUpException("rule changed: sentence_split")
             if (v["initial_guard"].string != INITIAL_GUARD) throw MadeUpException("rule changed: initial_guard")
+            if (v["word_char"].string != WORD_CHAR) throw MadeUpException("rule changed: word_char")
+            if (v["loop_split"].string != LOOP_SPLIT) throw MadeUpException("rule changed: loop_split")
             val constants = MadeUpConstants.fromJson(v["constants"])
             if (constants.wideChars != WIDE_CHARS) throw MadeUpException("rule changed: wide_chars")
             if (v["order"].strings.map { it.substringBefore(' ') } != ORDER) throw MadeUpException("rule changed: order")
@@ -161,6 +171,16 @@ class MadeUpRules private constructor(
 
         /** `line.get("end") or line["t"]`. */
         internal fun endOf(line: TranscriptLine): Double = line.end?.takeIf { it != 0.0 } ?: line.t ?: 0.0
+
+        /** made_up.json "word_char" (Python's \w without "_"): a letter or a digit. */
+        private fun isLetterOrDigit(cp: Int) = PyText.isWord(cp) && cp != '_'.code
+
+        /**
+         * _has_word (mt.py): a letter or a digit after NFKC. A line of punctuation, symbols or a lone combining mark is
+         * nothing anybody said.
+         */
+        fun hasWord(text: String): Boolean =
+            PyText.codePoints(Normalizer.normalize(text, Normalizer.Form.NFKC)).any(::isLetterOrDigit)
     }
 
     // Text keys
@@ -317,7 +337,69 @@ class MadeUpRules private constructor(
         return (lp != null && lp < constants.failedLogprob) || (line.compression ?: 0.0) > constants.failedCompression
     }
 
-    /** made_up (mt.py:3870-3896): why a spoken line is one Whisper made up on noise, or null. */
+    /** _no_duration (mt.py): an end (null or 0 is not known, as in [endOf]) and no more than no_duration_s after t. */
+    private fun noDuration(line: TranscriptLine): Boolean {
+        val end = line.end ?: return false
+        return end != 0.0 && end - (line.t ?: 0.0) <= constants.noDurationS
+    }
+
+    /**
+     * _cut_loops (mt.py): every decode loop (loop_times or more copies in a row of the same 1 to loop_words words) cut
+     * to loop_keep copies and a word "…"; the text itself when there is none. Words are split at white space as
+     * Python's str.split() (made_up.json "loop_split") and compared by their letters and digits, case folded (NFKC,
+     * then str.casefold, then "word_char"); a word with no letter or digit never starts a copy. A cut line's words are
+     * joined by one space. Cutting again changes nothing.
+     */
+    fun cutLoops(text: String): String {
+        val s = PyText.codePoints(text)
+        val words = ArrayList<String>()
+        var k = 0
+        while (k < s.size) {
+            while (k < s.size && PyText.isSpace(s[k])) k++
+            val start = k
+            while (k < s.size && !PyText.isSpace(s[k])) k++
+            if (k > start) words.add(PyText.string(s, start, k))
+        }
+        val keys = words.map { word ->
+            CaseFold.fold(Normalizer.normalize(word, Normalizer.Form.NFKC)).filter(::isLetterOrDigit)
+        }
+        val c = constants
+        val out = ArrayList<String>()
+        var cut = false
+        var at = 0
+        while (at < words.size) {
+            var looped = false
+            for (n in 1..c.loopWords) {
+                if (at + n > keys.size) continue
+                val gram = keys.subList(at, at + n)
+                if (gram.any { it.isEmpty() }) continue
+                var copies = 1
+                while (at + (copies + 1) * n <= keys.size &&
+                    keys.subList(at + copies * n, at + (copies + 1) * n) == gram
+                ) {
+                    copies++
+                }
+                if (copies >= c.loopTimes) {
+                    out.addAll(words.subList(at, minOf(at + n * c.loopKeep, words.size)))
+                    out.add("…")
+                    at += n * copies
+                    cut = true
+                    looped = true
+                    break
+                }
+            }
+            if (!looped) {
+                out.add(words[at])
+                at++
+            }
+        }
+        return if (cut) out.joinToString(" ") else text
+    }
+
+    /**
+     * made_up (mt.py:3870-3896): why a spoken line is one Whisper made up on noise, or null. In every context a line
+     * without a letter or digit ([hasWord]) and a line without duration ([noDuration]) are made up.
+     */
     fun madeUp(line: TranscriptLine, alone: Boolean = true, audioEnd: Double? = null,
                context: ScreenContext = ScreenContext.MEDIA): String? {
         val outro = setOf(MadeUpKind.MEDIA, MadeUpKind.DOUBTFUL, MadeUpKind.MEETING)
@@ -327,6 +409,8 @@ class MadeUpRules private constructor(
         if (whole == MadeUpKind.ALWAYS ||
             (kinds.all { it == MadeUpKind.ALWAYS || it == MadeUpKind.MEDIA } && MadeUpKind.ALWAYS in kinds)
         ) return "a subtitle credit"
+        if (!hasWord(text)) return "no letter or digit"
+        if (noDuration(line)) return "no duration"
         val media = whole == MadeUpKind.MEDIA || kinds.all { it == MadeUpKind.MEDIA }
         if (context == ScreenContext.RECORDING && media) return "a video's outro or channel plug"
         val over = overhangs(line, audioEnd)
@@ -366,9 +450,9 @@ class MadeUpRules private constructor(
     }
 
     /** screen_made_up (mt.py:3920-3941): the lines of one chunk (or piece), with those Whisper made up marked ([madeUp]:
-     *  why) and credit sentences trimmed off real ones. [audioEnd]: where the chunk's audio ends, in seconds (null: not
-     *  known, as for a checkpoint's lines). The engine's values (logprob, temperature, compression) are removed.
-     *  Screening again changes nothing. */
+     *  why), credit sentences trimmed off real ones and decode loops cut ([cutLoops]). [audioEnd]: where the chunk's
+     *  audio ends, in seconds (null: not known, as for a checkpoint's lines). The engine's values (logprob,
+     *  temperature, compression) are removed. Screening again changes nothing. */
     fun screen(lines: List<TranscriptLine>, audioEnd: Double? = null, context: ScreenContext = ScreenContext.MEDIA):
         List<TranscriptLine> {
         val out = lines.toMutableList()
@@ -379,7 +463,8 @@ class MadeUpRules private constructor(
             var why = madeUp(out[k], alone, audioEnd, context)
             if (why == null) {
                 val text = out[k].text!!
-                val trimmed = trimCredits(text, overhangs(out[k], audioEnd), context == ScreenContext.RECORDING)
+                val recording = context == ScreenContext.RECORDING
+                val trimmed = cutLoops(trimCredits(text, overhangs(out[k], audioEnd), recording))
                 if (trimmed != text) {                          // what is left is screened too
                     out[k] = out[k].copy(text = trimmed)
                     why = madeUp(out[k], alone, audioEnd, context)

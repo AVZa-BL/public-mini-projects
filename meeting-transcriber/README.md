@@ -717,9 +717,15 @@ also dropped when they come three times or more on one track, now while recordin
 then taken out of the window again, and the final pass does not show them again. Goodbyes several people say ("See you
 tomorrow.", "Bis zum nächsten Mal.") are never counted that way. Short thanks ("Спасибо.", "Thank you.", "Vielen Dank.",
 "Дякую.") are never dropped by their text, only alone and timed five seconds or more past their audio. Such lines are never
-shown, translated or written, and one note at the end of the track says how many were left out. What still gets through:
+shown, translated or written, and one note at the end of the track says how many were left out. Since 1.16.0, in any file, a
+line with no letter or digit ("!", "?????", "%", a lone accent) and a line Whisper timed without duration (its end 0.05 s or
+less after its start; in ten real recordings all 10 such lines were made up) are left out as well, and a decode loop (the same
+one to four words eight times or more in a row) is cut to three copies and "…" ("God God God …"); "No, no, no, no." and
+"Gut, gut, gut, gut." stay as they are. Romanian video phrases are in the lists too ("Nu uitați să vă abonați la canalul meu",
+"Vă mulțumesc pentru vizionare", "Să ne vedem la următoarea rețetă"); a bare "Abonați-vă" is an outro that needs a sign, and
+"Mulțumesc", "Mersi" and "La revedere" are short thanks and goodbyes, never dropped by their text. What still gets through:
 fluent or garbled sentences Whisper writes on wordless voice, song or murmur ("I don't understand.", "Gut, gut, gut, gut."),
-and a short thanks or goodbye at speaking speed; no measured sign tells them apart from real speech. The patterns (139,
+and a short thanks or goodbye at speaking speed; no measured sign tells them apart from real speech. The patterns (146,
 collected from those reports and from other projects' filters) are in `mt.py` above `segment_lines`, and the tests check them
 against real sentences that must stay.
 
@@ -1053,7 +1059,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.15.2.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.16.0.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1065,6 +1071,9 @@ its text blocks hold the translation.
 1.15.2 adds `MT_ONLY_LISTED=1` (see *Languages spoken in the recording*) and keeps a chat answer that TranslateGemma or Hy-MT3
 sometimes gives instead of a translation when the source is noise ("It seems you're encountering a technical issue…",
 "Please provide the Romanian text…") out of the translation: the source line is kept there instead, as for an empty reply.
+1.16.0 leaves out more of what Whisper makes up (see *What Whisper makes up on noise is left out*): lines with no letter or
+digit, lines without duration and Romanian video phrases, and it cuts decode loops to three copies; the iPhone and Android apps
+do the same (`MadeUp.swift`, `MadeUp.kt`, with the new constants in `shared/made_up.json`).
 
 ## Tests
 

@@ -277,8 +277,14 @@ def made_up_rules():
         # _sentences, mt.py:3820-3830
         "sentence_split": literal(mt._sentences, r"[.!?…]+\s+|[。！？]+"),
         "initial_guard": literal(mt._sentences, r"(?:^|\s)\w$"),
+        # _has_word and _cut_loops (1.16.0): a letter or digit is Python's \w without '_', after NFKC; a loop's words are
+        # split as str.split splits and keyed by their letters and digits, case folded (str.casefold)
+        "word_char": (literal(mt._cut_loops, r"[^\W_]"), literal(mt._has_word, r"[^\W_]"))[1],
+        "loop_split": (literal(mt._cut_loops, "text.split()"), literal(mt._cut_loops, ".casefold()"), "str.split")[2],
         "constants": {
             "overhang_s": mt.OVERHANG_S,                                         # mt.py:3797
+            "no_duration_s": mt.NO_DURATION_S,                                   # _no_duration
+            "loop_times": mt.LOOP_TIMES, "loop_keep": mt.LOOP_KEEP, "loop_words": mt.LOOP_WORDS,   # _cut_loops
             # _stretched, mt.py:3843-3852
             "stretched_min_s": number(mt._stretched, "seconds >= 5.0"),
             "stretched_factor": number(mt._stretched, "seconds >= 2.5 *"),
@@ -840,6 +846,13 @@ def replay_vectors():
     return out
 
 
+def duration_vectors():
+    cases = [(12.3, 12.3), (12.3, 12.32), (12.3, 12.35), (12.3, 12.4), (12.3, 12.2), (12.3, None), (0.0, 0.0), (0.0, 0.04),
+             (5.0, 0.0), (29.94, 29.98)]
+    return [{"t": t, "end": end, "made_up": mt.made_up({"t": t, "end": end, "lang": "ru", "conf": 0.9, "text": "Да."}, alone=False)}
+            for t, end in cases]
+
+
 ABOUT = {
     "constants": "mt.py's constants of chunking and language choice; granularity: name -> [min_s, pause_ms]; vad: the Silero options (min_silence is the granularity's pause); note_templates: {s} whole seconds, {percent}, {error} '<type>: <message>'",
     "resolve_granularity": "granularity null means auto; result null with error true: an unknown name",
@@ -867,6 +880,8 @@ ABOUT = {
     "made_up.trim": "_trim_credits of a line of two or more sentences: over = timed past its chunk's audio, recording = the recording context",
     "made_up.outro_key": "what makes two outros the same when they are counted (casefold, NFKC, \\W+ as one space), and whether a text is an outro",
     "made_up.repeated": "drop: a track's lines with left_out (already hidden made-up lines that count too) to the lines kept; mark: chunk by chunk, after each the made_up value of every line so far and whether a line shown in an earlier chunk was withdrawn",
+    "made_up.cut_loops": "_cut_loops of every text of the corpus: a run of the same 1 to loop_words words loop_times times or more in a row cut to loop_keep copies and the word '…' (words joined by one space then); cut is the text itself when nothing was cut",
+    "made_up.duration": "made_up of 'Да.' (not alone, context media, no audio end) with these t and end: a line without duration (end given, not 0, end - t <= no_duration_s) is made up",
     "made_up.replay": "real lines Whisper gave (tests/data/screen_cases.jsonl): each piece is one chunk, screened with its audio_end, lp/temp/cr as _lp/_temp/_cr; out is the piece right after it (a live run marks repeated outros after each piece); final is the track finished: every chunk screened again without audio_end, made-up lines out, repeated outros out, one note",
 }
 
@@ -905,6 +920,8 @@ def core_vectors(language_names):
             "outro_key": outro_key_vectors(texts),
             "repeated": repeated_outro_vectors(),
             "replay": replay_vectors(),
+            "cut_loops": [{"text": t, "cut": mt._cut_loops(t)} for t in texts],
+            "duration": duration_vectors(),
         },
     }
 

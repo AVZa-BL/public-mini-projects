@@ -46,7 +46,7 @@ class IcuParityTest {
     @Test
     fun everyMadeUpVector() {
         val vectors = Json.parse(testAsset("shared/made_up_vectors.json")).array
-        assertEquals(419, vectors.size)
+        assertEquals(498, vectors.size)
         val failures = ArrayList<String>()
         var cases = 0
         for (v in vectors) {
@@ -65,7 +65,7 @@ class IcuParityTest {
                 }
             }
         }
-        assertEquals(419 * 8, cases)
+        assertEquals(498 * 8, cases)
         assertTrue("${failures.size} differences:\n" + failures.take(20).joinToString("\n"), failures.isEmpty())
     }
 
