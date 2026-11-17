@@ -1451,6 +1451,34 @@ def test_a_retrys_lines_made_up_or_without_a_log_probability_do_not_count_agains
     assert [l["made_up"] for l in lines if l.get("made_up")] == ["a subtitle credit"]
 
 
+@pytest.mark.parametrize("lp, stands", [(-0.5, True), (-1.5, False)])
+def test_a_full_window_line_from_a_retrys_piece_is_made_up_and_does_not_count_for_the_retry(monkeypatch, lp, stands):
+    """Re-checked on real recordings, a retry's piece of 3.1 s once gave 19 words timed over 30 s, at a log-probability of
+    -0.39 among garbled lines: no retry is left for such a line, so it is made up and does not lift the retry's mean
+    (here -0.3 with -1.5 would be -0.9, over RETRY_LOGPROB)."""
+    chunk = _window_chunk(monkeypatch, [(0.5, 12.5), (15.0, 30.0)])
+    engine = WindowEngine({(0, 30): [FULL], (0, 12): [{"start": 0.0, "end": 30.0, "text": " So we said that.", "logprob": -0.3}],
+                           (15, 15): [{"start": 0.2, "end": 9.0, "text": BUDGET, "logprob": lp}]})
+    lines = mt.decode_chunk(engine, chunk, 0, ["en"], "en", None, context="recording")
+    assert engine.decoded == [(0, 30), (0, 12), (15, 15)]
+    if stands:
+        assert [(l["t"], l["text"], l.get("made_up")) for l in lines] == [(0.5, "So we said that.", mt.FULL_WINDOW_PIECE),
+                                                                         (15.2, BUDGET.strip(), None)]
+    else:
+        assert lines == [{"t": 0.0, "end": 30.0, "lang": "en", "conf": 1.0, "text": "Thank you.", "made_up": mt.FULL_WINDOW_UNSURE},
+                         {"t": 0.0, "note": "speech not recognised for 30 s"}]
+
+
+def test_a_full_window_line_from_a_piece_of_the_adaptive_re_cut_is_made_up(monkeypatch):
+    import numpy as np
+    monkeypatch.setattr(mt, "speech_spans", _piece_spans)
+    monkeypatch.setitem(PieceEngine.SCRIPT, (3, 2), ([("ru", .9), ("en", .05)], [{"start": 0.1, "end": 30.1, "text": " привет"}]))
+    engine = PieceEngine()
+    lines = mt.decode_chunk(engine, np.repeat(np.arange(6, dtype="float32"), mt.RATE), 0, [], None, None, adaptive=True)
+    assert engine.decoded == [((0, 3), "en"), ((3, 2), "ru")]
+    assert [(l["t"], l["text"], l.get("made_up")) for l in lines] == [(0.2, "hello", None), (3.6, "привет", mt.FULL_WINDOW_PIECE)]
+
+
 def test_a_full_window_chunk_without_a_pause_is_cut_at_its_quietest_frame(monkeypatch):
     chunk = _window_chunk(monkeypatch, [(0.0, 30.0)])                     # one span: halves, cut at the dip at 12 s
     engine = WindowEngine({(0, 30): [FULL], (12, 18): [{"start": 1.0, "end": 4.0, "text": " Can you hear me now?"}]})

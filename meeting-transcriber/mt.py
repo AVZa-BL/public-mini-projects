@@ -4235,6 +4235,11 @@ FULL_WINDOW = "a full-window line a retry in pieces gave again"
 # not recognised.
 RETRY_LOGPROB = -1.0
 FULL_WINDOW_UNSURE = "a full-window line over speech a retry in pieces did not recognise"
+# A piece decoded on its own (the retry's, or decode_chunk's adaptive re-cut's) has no retry left: a full-window line
+# from it is made up, and it does not count for the retry's mean. A piece is shorter than its chunk, so such a line is
+# timed into Whisper's padding past the piece's audio. Re-checked on those recordings, a retry's piece of 3.1 s once
+# (in 12 retries of that chunk) gave 19 words timed over 30 s, at -0.39 among garbled lines.
+FULL_WINDOW_PIECE = "a full-window line from a piece, timed past the piece's audio"
 
 
 def _has_word(text):
@@ -4281,6 +4286,14 @@ def _full_window(line):
     """Whether the line is a full-window line (FULL_WINDOW_S or more long, FULL_WINDOW_WORDS words or fewer)."""
     end = line.get("end")
     return bool(end) and end - line["t"] >= FULL_WINDOW_S and len(line.get("text", "").split()) <= FULL_WINDOW_WORDS
+
+
+def _mark_full_window(lines, why):
+    """The lines, each full-window line among them not marked made up yet now marked `why`."""
+    for line in lines:
+        if "text" in line and _full_window(line) and not line.get("made_up"):
+            line["made_up"] = why
+    return lines
 
 
 def _made_up_kind(sentence):
@@ -4652,8 +4665,9 @@ def _decode_again(engine, chunk, a, allowed, forced, speaker, first, context, mi
     again in pieces: those the finest re-cut finds (pauses of 200 ms, at least 1 s, as decode_chunk's adaptive re-cut),
     or, when it finds fewer than two, the chunk's two halves cut at its quietest frame in the middle third. When the
     pieces give other words, they stand, each piece screened on its own: Whisper had put the short line in place of what
-    was said. When what they give past the screening is the same words (outro_key) or nothing, `first` stands with its
-    full-window lines marked made up. When their lines not marked made up have a mean log-probability under
+    was said. A full-window line from a piece is marked made up (FULL_WINDOW_PIECE): no retry is left for it. When what
+    they give past the screening is the same words (outro_key) or nothing, `first` stands with its full-window lines
+    marked made up. When their lines not marked made up have a mean log-probability under
     RETRY_LOGPROB (lines with none reported are not counted), `first` stands too, its full-window lines marked made up,
     each followed by a note that the speech under it was not recognised. Each piece is one more Whisper pass, only for
     such a chunk."""
@@ -4671,7 +4685,8 @@ def _decode_again(engine, chunk, a, allowed, forced, speaker, first, context, mi
         segs, lang, conf, guess = decode_unit(engine, piece, allowed, forced)
         lines = segment_lines(segs, a + ps, lang, conf, guess, speaker)
         known = [(l, l["_lp"]) for l in lines if l.get("_lp") is not None]   # screen_made_up removes _lp
-        lines = screen_made_up(_hear(lines, frames, a), (a + pe) / RATE, context, mic)
+        lines = _mark_full_window(screen_made_up(_hear(lines, frames, a), (a + pe) / RATE, context, mic),
+                                  FULL_WINDOW_PIECE)          # before the mean: it does not count for the retry
         logprobs += [lp for l, lp in known if not l.get("made_up")]
         if not lines:                                  # a piece that gave nothing is said, as in the adaptive re-cut
             lines = [{"t": round((a + ps) / RATE, 1), "note": f"speech not recognised for {round((pe - ps) / RATE)} s"}]
@@ -4696,7 +4711,8 @@ def decode_chunk(engine, chunk, a, allowed, forced, speaker, adaptive=False, con
     """The lines of one chunk starting at sample a: language decision, decoding, notes for a chunk without a result.
     adaptive: when the chunk's language probabilities look mixed (looks_mixed), it is re-cut at the finest settings
     (pauses of 200 ms, pieces of at least 1 s) and, when that gives two or more pieces, each piece gets its own language
-    decision and decoding, so a switch inside the chunk gets its own tag; with one piece the chunk is decoded as it is.
+    decision and decoding, so a switch inside the chunk gets its own tag (a full-window line from a piece is made up:
+    FULL_WINDOW_PIECE); with one piece the chunk is decoded as it is.
     The re-cut is a VAD pass over at most 30 s (well under a second); each piece is one more Whisper pass.
     context: "recording" (a recording or a call) or "media" (an imported file), for screen_made_up; in a recording the
     speech detector's verdict goes on each line first (speech_frames, _hear: one Silero pass over the chunk, measured
@@ -4716,7 +4732,8 @@ def decode_chunk(engine, chunk, a, allowed, forced, speaker, adaptive=False, con
                 segs, lang, conf, guess = decode_unit(engine, piece, allowed, forced)
                 lines = segment_lines(segs, a + ps, lang, conf, guess, speaker)
                 _add_signals(stats, lines)
-                lines = screen_made_up(_hear(lines, frames, a), (a + pe) / RATE, context, mic)
+                lines = _mark_full_window(screen_made_up(_hear(lines, frames, a), (a + pe) / RATE, context, mic),
+                                          FULL_WINDOW_PIECE)
                 if not lines:                          # a piece that gave nothing is said, like a chunk that gave nothing
                     lines = [{"t": round((a + ps) / RATE, 1), "note": f"speech not recognised for {round((pe - ps) / RATE)} s"}]
                 new.extend(lines)

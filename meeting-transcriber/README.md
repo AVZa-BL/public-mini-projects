@@ -738,7 +738,10 @@ clear speech) has its stretch decoded again in smaller pieces: what the pieces s
 again, or nothing, the line is left out. It is left out too when Whisper was unsure of what the pieces say (their mean
 log-probability under -1.0, Whisper's own threshold for a failed decode), with a note that the speech was not recognised:
 the two retries that gave back the other side's speech scored -0.48 and -0.28, and one over speech in a language not on
-the list gave garbled lines at -2.14. The phones do not do these three checks yet. What still gets through:
+the list gave garbled lines at -2.14. A piece is not decoded again in turn: a line of that kind from a piece (a retry's, or
+one of a stretch that sounds mixed and is cut finer for its languages) is left out and does not count for that mean;
+re-checked on those recordings, a retry's piece of 3.1 s once gave 19 words spread over 30 s, among garbled lines.
+The phones do not do these three checks yet. What still gets through:
 fluent or garbled sentences Whisper writes on wordless voice, song or murmur ("I don't understand.", "Gut, gut, gut, gut."),
 and a short thanks or goodbye at speaking speed; no measured sign tells them apart from real speech. The patterns (146,
 collected from those reports and from other projects' filters) are in `mt.py` above `segment_lines`, and the tests check them
@@ -1091,7 +1094,8 @@ digit, lines without duration and Romanian video phrases, and it cuts decode loo
 do the same (`MadeUp.swift`, `MadeUp.kt`, with the new constants in `shared/made_up.json`).
 1.17.0 asks the speech detector what it heard under each line of a recording or call (no verdict for a line at its chunk's
 start or end), and decodes again a short line Whisper spread over its whole window, keeping what the pieces say only when
-Whisper was sure enough of it (see *What Whisper makes up on noise is left out*). The phone apps keep the rules of
+Whisper was sure enough of it and leaving out such a line from a piece itself (see *What Whisper makes up on noise is left
+out*). The phone apps keep the rules of
 1.16.0: their speech detectors give no probability per frame.
 
 ## Tests
