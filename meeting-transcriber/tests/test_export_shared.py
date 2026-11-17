@@ -246,14 +246,15 @@ def test_languages_are_whispers_hundred_by_the_names_the_mac_shows():
 # ---------- core_vectors.json ----------
 SECTIONS = {"schema", "generated_from", "about", "constants", "resolve_granularity", "looks_mixed", "choose_language", "best_allowed",
             "runner_up", "decode_unit", "group_spans", "segment_lines", "hms", "fmt", "parse_transcript", "render", "round_trip",
-            "pause_note", "made_up_note", "header_notes", "translation_file_name", "hour_stamp", "data_folder", "claim_stem",
-            "check_name", "made_up"}
+            "pause_note", "made_up_note", "doubt", "doubt_note", "header_notes", "translation_file_name", "hour_stamp",
+            "data_folder", "claim_stem", "check_name", "made_up"}
 
 
 def test_core_vectors_have_every_section():
     core = load("core_vectors.json")
     assert set(core) == SECTIONS
-    assert set(core["made_up"]) == {"match_key", "trim", "outro_key", "repeated", "replay", "cut_loops", "duration"}
+    assert set(core["made_up"]) == {"match_key", "trim", "outro_key", "repeated", "replay", "cut_loops", "looped",
+                                    "letters", "duration"}
     assert all(core[k] for k in SECTIONS - {"schema", "generated_from"})
     described = set(core["about"])
     assert described == (SECTIONS - {"schema", "generated_from", "about", "made_up"}) | {"made_up." + k for k in core["made_up"]}
@@ -262,6 +263,10 @@ def test_core_vectors_have_every_section():
     assert {k: tuple(v) for k, v in c["granularity"].items()} == mt.GRANULARITY
     assert (c["split_conf"], c["split_second"], c["unlisted_conf"], c["zwsp"]) == (mt.SPLIT_CONF, mt.SPLIT_SECOND, mt.UNLISTED_CONF, ZWSP)
     assert c["unlisted_sure"] == mt.UNLISTED_SURE
+    assert [tuple(x) for x in c["doubt_signs"]] == list(mt.DOUBT_WEIGHTS.items())
+    assert (c["doubt_strength"], c["doubt_mark"], c["fast_lps"], c["quick_lps"], c["speed_min_s"]) == \
+        (mt.DOUBT_STRENGTH, mt.DOUBT_MARK, mt.FAST_LPS, mt.QUICK_LPS, mt.SPEED_MIN_S)
+    assert (c["copy_s"], c["repeat_s"], c["repeat_times"]) == (mt.COPY_S, mt.REPEAT_S, mt.REPEAT_TIMES)
     assert c["transcript_line"] == mt.LINE.pattern and c["note_line"] == mt.NOTE_LINE.pattern
 
 
@@ -276,6 +281,16 @@ def test_a_sample_of_the_core_vectors_is_mt_pys_answer():
         assert mt.fmt(dict(v["line"]), v["text"]) == v["out"]
     for v in core["parse_transcript"]:
         assert mt.parse_transcript(v["text"])["lines"] == v["lines"]
+    for v in core["doubt"]:
+        lines = [{"t": l["t"], **({"end": l["end"]} if l["end"] is not None else {}), "lang": "en", "conf": 0.9,
+                  "text": l["text"]} for l in v["lines"]]
+        mt.mark_doubt(lines)
+        assert [{"doubt": l.get("doubt", []), "doubtful": bool(l.get("doubtful"))} for l in lines] == v["out"]
+    assert any(o["doubtful"] for v in core["doubt"] for o in v["out"])
+    assert {s for v in core["doubt"] for o in v["out"] for s in o["doubt"]} == \
+        {"loop", "fast", "quick", "copy", "copy-short", "repeated", "repeated-short"}   # every text sign a phone computes
+    for v in core["made_up"]["looped"]:
+        assert mt._looped(v["text"]) == v["looped"]
     for v in core["round_trip"]:
         assert mt.render(mt.parse_transcript(v["text"])) == v["text"]
     for v in core["pause_note"]:

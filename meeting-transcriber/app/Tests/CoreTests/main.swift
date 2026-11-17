@@ -54,6 +54,31 @@ let stale = TranscriptLine.parse(json: #"{"t": 3.0, "lang": "en", "conf": 1.0, "
 expect(stale?.tr.isEmpty == true, "translations of another text (tr_of differs: an echo trimmed) are not shown")
 let current = TranscriptLine.parse(json: #"{"t": 3.0, "lang": "en", "conf": 1.0, "text": "fine by me", "tr": {"German": "mir recht"}, "tr_of": "fine by me"}"#)
 expect(current?.tr == ["German": "mir recht"], "translations of this text are shown")
+// A doubtful line (mt.py's mark_doubt): its signs, the mark, and the grey taken away when it is sent again without them.
+let doubted = TranscriptLine.parse(json: #"{"t": 5.0, "lang": "en", "conf": 0.9, "text": "Thank you for watching.", "doubt": ["copy", "repeated"], "doubtful": true}"#)
+expect(doubted?.doubtful == true && doubted?.doubt == ["copy", "repeated"], "a doubtful line's signs are read")
+expect(doubted?.doubtMark == "[doubtful: copy, repeated] ", "the mark as the text files write it")
+let weak = TranscriptLine.parse(json: #"{"t": 5.0, "lang": "en", "conf": 0.9, "text": "x", "doubt": ["quick"]}"#)
+expect(weak?.doubtful == false && weak?.doubt == ["quick"] && weak?.doubtMark == "", "signs too weak to grey a line: no mark")
+expect(TranscriptLine.parse(json: #"{"t": 5.0, "lang": "en", "conf": 0.9, "text": "x"}"#)?.doubtful == false, "no signs: not doubtful")
+var remarked = RunState(kind: .record)
+remarked.apply(.line(doubted!))
+remarked.apply(.line(TranscriptLine.parse(json: #"{"t": 5.0, "lang": "en", "conf": 0.9, "text": "Thank you for watching."}"#)!))
+expect(remarked.lines.count == 1 && !remarked.lines[0].doubtful && remarked.lines[0].doubt.isEmpty, "a line sent again without signs is no longer doubtful")
+remarked.apply(.line(doubted!))
+expect(remarked.lines.count == 1 && remarked.lines[0].doubtful, "and greyed again when they come back")
+expect(DoubtSign.help(["no-speech"]) == "Doubtful: Whisper may have made this line up (no speech heard under it). It is kept: check it against the audio.", "the tooltip")
+expect(DoubtSign.describe(["future-sign", "loop"]) == "future-sign; a word or phrase over and over, back to back", "an unknown sign is shown as written")
+// Every sign mt.py writes has words here: constants.doubt_signs of shared/core_vectors.json ([sign, weight], from mt.py).
+let coreVectors = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../shared/core_vectors.json").standardized
+if let data = try? Data(contentsOf: coreVectors), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+   let constants = json["constants"] as? [String: Any], let signs = constants["doubt_signs"] as? [[Any]] {
+    let names = signs.compactMap { $0.first as? String }
+    expect(names.count == DoubtSign.meanings.count && names.allSatisfy { DoubtSign.meanings[$0] != nil },
+           "every sign of doubt mt.py writes has words, and no other")
+} else {
+    expect(false, "shared/core_vectors.json has constants.doubt_signs (\(coreVectors.path))")
+}
 // Several translations side by side, one column each.
 let offered = ["English", "German", "French"]
 expect(TranslationColumns.shown(choices: offered, chosen: nil) == offered, "columns: all on offer until some are picked")

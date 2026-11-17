@@ -47,7 +47,8 @@ struct MeetingView: View {
                     }
                     ForEach(Array(lines.enumerated()), id: \.offset) { item in LineRow(line: item.element) }
                 } else {
-                    Text(translations[tab] ?? "").font(.callout).textSelection(.enabled)
+                    let text = (translations[tab] ?? "").split(separator: "\n").map(String.init)
+                    ForEach(Array(text.enumerated()), id: \.offset) { item in TextLineRow(text: item.element) }
                 }
             }
             InfoSection(meeting: meeting)
@@ -245,8 +246,22 @@ struct LineRow: View {
         if line.isNote {
             Text(Transcript.format(line)).font(.caption).italic().foregroundStyle(.secondary)
         } else {
-            Text(Transcript.format(line)).font(.callout).textSelection(.enabled)
+            Text(Transcript.format(line)).font(.callout).textSelection(.enabled).foregroundStyle(Self.style(line))
         }
+    }
+
+    /// A doubtful line (Doubt.mark: Whisper may have made it up) is greyed; its text carries the mark,
+    /// `[doubtful: signs]`, which names why, for VoiceOver too.
+    static func style(_ line: TranscriptLine) -> HierarchicalShapeStyle { line.doubtful ? .secondary : .primary }
+}
+
+/// One line of a translation file as written, greyed when it has the mark of a doubtful line.
+struct TextLineRow: View {
+    let text: String
+
+    var body: some View {
+        let line = Transcript.parse(text).first
+        Text(text).font(.callout).textSelection(.enabled).foregroundStyle(line.map(LineRow.style) ?? .primary)
     }
 }
 

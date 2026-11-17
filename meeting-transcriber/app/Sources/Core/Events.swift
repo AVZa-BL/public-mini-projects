@@ -20,17 +20,24 @@ struct TranscriptLine: Equatable {
     var trMs: [String: Int] = [:]      // "tr_ms": milliseconds each translation just added took (live; event-only)
     var trSkipped: Set<String> = []    // "tr_skip": targets left for the final pass ("at the end")
     var trBy: [String: String] = [:]   // "tr_by": the model that made each translation ("hy", NLLB's repo id, "claude")
+    var doubt: [String] = []           // "doubt": signs that Whisper may have made the line up, strongest first (mark_doubt)
+    var doubtful = false               // "doubtful": the signs weigh 3 or more; the window greys the line
 
     /// Equal content, whatever the ids.
     static func == (a: TranscriptLine, b: TranscriptLine) -> Bool {
         return a.t == b.t && a.end == b.end && a.lang == b.lang && a.conf == b.conf && a.guess == b.guess && a.speaker == b.speaker
             && a.text == b.text && a.note == b.note && a.live == b.live && a.tr == b.tr && a.trMs == b.trMs
-            && a.trSkipped == b.trSkipped && a.trBy == b.trBy
+            && a.trSkipped == b.trSkipped && a.trBy == b.trBy && a.doubt == b.doubt && a.doubtful == b.doubtful
     }
 
     var isNote: Bool { return note != nil }
     /// "[ru]", "[de?]": a question mark for a low confidence or a language outside the chosen list.
     var tag: String { return "[" + lang + (conf < 0.5 || guess ? "?" : "") + "]" }
+    /// "[doubtful: no-speech, loop] " for a doubtful line, as mt.py's text files write it after the speaker; "" otherwise.
+    var doubtMark: String {
+        guard doubtful else { return "" }
+        return "[doubtful" + (doubt.isEmpty ? "" : ": " + doubt.joined(separator: ", ")) + "] "
+    }
 
     static func parse(json: String) -> TranscriptLine? {
         guard let data = json.data(using: .utf8),
@@ -51,10 +58,42 @@ struct TranscriptLine: Equatable {
         }
         let trBy = current ? (dict["tr_by"] as? [String: String]) ?? [:] : [:]
         let skipped = Set(((dict["tr_skip"] as? [Any]) ?? []).compactMap { $0 as? String }).subtracting(tr.keys)
+        // The signs are worked out anew each time a line is sent: a line sent again without them is no longer doubtful.
+        let doubt = ((dict["doubt"] as? [Any]) ?? []).compactMap { $0 as? String }
         return TranscriptLine(t: t, end: (dict["end"] as? NSNumber)?.doubleValue, lang: dict["lang"] as? String ?? "",
                               conf: (dict["conf"] as? NSNumber)?.doubleValue ?? 1, guess: (dict["guess"] as? NSNumber)?.boolValue ?? false,
                               speaker: dict["speaker"] as? String, text: text, note: note,
-                              live: (dict["live"] as? NSNumber)?.boolValue ?? false, tr: tr, trMs: trMs, trSkipped: skipped, trBy: trBy)
+                              live: (dict["live"] as? NSNumber)?.boolValue ?? false, tr: tr, trMs: trMs, trSkipped: skipped, trBy: trBy,
+                              doubt: doubt, doubtful: (dict["doubtful"] as? NSNumber)?.boolValue ?? false)
+    }
+}
+
+/// What each sign of doubt on a line means (mt.py's mark_doubt and DOUBT_WEIGHTS, shared/FORMAT.md), as the window says it.
+enum DoubtSign {
+    static let meanings: [String: String] = [
+        "no-speech": "no speech heard under it",
+        "no-speech-audible": "no speech heard under it, though something is audible",
+        "quiet": "far quieter than the speech around it",
+        "loop": "a word or phrase over and over, back to back",
+        "fast": "faster than anybody speaks (over 30 letters a second)",
+        "quick": "very fast (20 to 30 letters a second)",
+        "copy": "the same as the line before",
+        "copy-short": "the same few words as the line before",
+        "repeated": "the same words 3 times or more within 10 minutes",
+        "repeated-short": "the same few words 3 times or more within 10 minutes",
+        "lang-island": "first heard in a language spoken nowhere else, then decoded again",
+        "past-audio": "after the end of the recorded sound",
+    ]
+
+    /// The signs in words, joined by "; " (a sign this version does not know, as it is written).
+    static func describe(_ signs: [String]) -> String {
+        return signs.map { meanings[$0] ?? $0 }.joined(separator: "; ")
+    }
+
+    /// The tooltip and the spoken hint of a doubtful line.
+    static func help(_ signs: [String]) -> String {
+        let why = signs.isEmpty ? "" : " (" + describe(signs) + ")"
+        return "Doubtful: Whisper may have made this line up\(why). It is kept: check it against the audio."
     }
 }
 

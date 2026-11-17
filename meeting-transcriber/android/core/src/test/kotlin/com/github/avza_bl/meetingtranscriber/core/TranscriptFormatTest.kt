@@ -14,7 +14,12 @@ class TranscriptFormatTest {
     @Test
     fun theLinePatternsAreTheOnesPortedByHand() {
         val k = core["constants"]
-        assertEquals("""^\[(\d+):(\d\d):(\d\d)\] \[([^\]?\s]+)(\?)?\] (?:<([^<>]+)> )?(.*)$""", k["transcript_line"].string)
+        assertEquals(
+            """^\[(\d+):(\d\d):(\d\d)\] \[([^\]?\s]+)(\?)?\] (?:<([^<>]+)> )?""" +
+                """(\[doubtful(?:: ([a-z][a-z-]*(?:, [a-z][a-z-]*)*))?\] )?(.*)$""",
+            k["transcript_line"].string,
+        )
+        assertEquals(Doubt.MARK, k["doubt_mark"].string)
         assertEquals("""^# (?:\[(\d+):(\d\d):(\d\d)\] )?(.*)$""", k["note_line"].string)
         assertEquals(Transcript.ZWSP, k["zwsp"].string)
         assertEquals(Transcript.LOW_CONF, k["low_conf"].double)
@@ -42,7 +47,7 @@ class TranscriptFormatTest {
     @Test
     fun fmt() {
         val vectors = core["fmt"].array
-        assertEquals(18, vectors.size)
+        assertEquals(25, vectors.size)
         val failures = vectors.mapNotNull { v ->
             val got = Transcript.format(lineFrom(v["line"]), v["text"].string)
             if (got != v["out"].string) "$v: got $got" else null
@@ -53,7 +58,7 @@ class TranscriptFormatTest {
     @Test
     fun parseTranscript() {
         val vectors = core["parse_transcript"].array
-        assertEquals(6, vectors.size)
+        assertEquals(7, vectors.size)
         for (v in vectors) {
             assertEquals(v["lines"], Json.Arr(Transcript.parse(v["text"].string!!).map(::pyDict)), v["text"].string)
         }
@@ -77,7 +82,7 @@ class TranscriptFormatTest {
     @Test
     fun roundTripVectorsComeBackByteForByte() {
         val vectors = core["round_trip"].array
-        assertEquals(2, vectors.size)
+        assertEquals(3, vectors.size)
         for (v in vectors) {
             val text = v["text"].string!!
             assertArrayEquals(text.toByteArray(Charsets.UTF_8), Transcript.render(Transcript.parse(text)).toByteArray(Charsets.UTF_8))

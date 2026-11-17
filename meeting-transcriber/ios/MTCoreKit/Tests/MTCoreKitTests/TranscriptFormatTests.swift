@@ -9,7 +9,9 @@ final class TranscriptFormatTests: XCTestCase {
 
     func testTheLinePatternsAreTheOnesPortedByHand() {
         let k = core["constants"]
-        XCTAssertEqual(k["transcript_line"].string, #"^\[(\d+):(\d\d):(\d\d)\] \[([^\]?\s]+)(\?)?\] (?:<([^<>]+)> )?(.*)$"#)
+        XCTAssertEqual(k["transcript_line"].string, #"^\[(\d+):(\d\d):(\d\d)\] \[([^\]?\s]+)(\?)?\] (?:<([^<>]+)> )?"#
+                       + #"(\[doubtful(?:: ([a-z][a-z-]*(?:, [a-z][a-z-]*)*))?\] )?(.*)$"#)
+        XCTAssertEqual(k["doubt_mark"].string, Doubt.mark)
         XCTAssertEqual(k["note_line"].string, #"^# (?:\[(\d+):(\d\d):(\d\d)\] )?(.*)$"#)
         assertSameText(k["zwsp"].string, Transcript.zwsp)
         XCTAssertEqual(k["low_conf"].double, Transcript.lowConf)
@@ -38,7 +40,7 @@ final class TranscriptFormatTests: XCTestCase {
 
     func testFmt() {
         let vectors = core["fmt"].array
-        XCTAssertEqual(vectors.count, 18)
+        XCTAssertEqual(vectors.count, 25)
         for v in vectors {
             assertSameText(Transcript.format(line(from: v["line"]), text: v["text"].string), v["out"].string, "\(v)")
         }
@@ -46,7 +48,7 @@ final class TranscriptFormatTests: XCTestCase {
 
     func testParseTranscript() {
         let vectors = core["parse_transcript"].array
-        XCTAssertEqual(vectors.count, 6)
+        XCTAssertEqual(vectors.count, 7)
         for v in vectors {
             let got = JSONValue.array(Transcript.parse(v["text"].string!).map(pyDict))
             XCTAssertEqual(got, v["lines"], "\(v["text"])")
@@ -66,7 +68,7 @@ final class TranscriptFormatTests: XCTestCase {
 
     func testRoundTripVectorsComeBackByteForByte() {
         let vectors = core["round_trip"].array
-        XCTAssertEqual(vectors.count, 2)
+        XCTAssertEqual(vectors.count, 3)
         for v in vectors {
             let text = v["text"].string!
             XCTAssertEqual(Array(Transcript.render(Transcript.parse(text)).utf8), Array(text.utf8))

@@ -34,6 +34,8 @@ fun pyDict(line: TranscriptLine): Json {
         "speaker" to line.speaker?.let(Json::Str), "made_up" to line.madeUp?.let(Json::Str),
         "_lp" to line.logprob?.let { Json.Num(it) }, "_temp" to line.temperature?.let { Json.Num(it) },
         "_cr" to line.compression?.let { Json.Num(it) },
+        "doubt" to if (line.doubt.isNotEmpty()) Json.of(line.doubt) else null,
+        "doubtful" to if (line.doubtful) Json.Bool(true) else null,
     )
 }
 
@@ -44,7 +46,7 @@ fun lineFrom(v: Json): TranscriptLine {
         t = v["t"].double, end = v["end"].double, lang = v["lang"].string, conf = v["conf"].double ?: 1.0,
         text = v["text"].string ?: "", guess = v["guess"].bool ?: false, speaker = v["speaker"].string,
         madeUp = v["made_up"].string, logprob = v["_lp"].double, temperature = v["_temp"].double,
-        compression = v["_cr"].double,
+        compression = v["_cr"].double, doubt = v["doubt"].strings, doubtful = v["doubtful"].bool ?: false,
     )
 }
 

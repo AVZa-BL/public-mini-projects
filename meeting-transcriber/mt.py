@@ -2765,11 +2765,17 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
             if lost:
                 unrecognised += int(lost.group(1))
         lines.extend(new)
+        times = [l["t"] for l in new if "text" in l]
+        remarked = mark_doubt(lines, total, since=min(times)) if times else []   # earlier lines a copy joined too
         if EVENTS:
             ev("PROG", i, len(chunks))
             ev("POS", round(b / RATE, 1), round(total, 1))
             for line in new:
                 ev("LINE", json.dumps(line, ensure_ascii=False))
+            here = {id(l) for l in new}
+            for line in remarked:
+                if id(line) not in here:
+                    ev("LINE", json.dumps(line, ensure_ascii=False))
             if decoded >= ETA_AFTER and i < len(chunks):
                 ev("ETA", round(sorted(chunk_times)[len(chunk_times) // 2] * (len(chunks) - i)))   # the median: start-up is in chunk 1
             if chunk_stat:                             # telemetry after the chunk's own events
@@ -2795,8 +2801,14 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
             note(text)
     lines, again = drop_repeated_outros(lines, left_out=hidden)
     made += again
+    remarked = mark_doubt(lines, total)                # the islands decoded again, the outros left out
     if made:
         text = made_up_note(made, position)
+        lines.append({"t": round(total, 1), "note": text})
+        note(text)
+    doubtful = sum(1 for l in lines if l.get("doubtful"))
+    if doubtful and position is None:                  # a call counts both sides once merged (transcribe_call)
+        text = doubt_note(doubtful)
         lines.append({"t": round(total, 1), "note": text})
         note(text)
     if unrecognised:
@@ -2812,6 +2824,9 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
     if EVENTS and (segments is not None or ((again or redone or kept or gone) and position is None)):
         ev("CLEAR")
         for line in lines:
+            ev("LINE", json.dumps(line, ensure_ascii=False))
+    elif EVENTS and position is None:                  # a line marked doubtful (or no longer) only now: sent again
+        for line in remarked:
             ev("LINE", json.dumps(line, ensure_ascii=False))
     if not any("text" in l for l in lines):
         text = no_speech_text(src, position)
@@ -2984,10 +2999,17 @@ class LiveTrack:
         shown = without_made_up(lines)                 # what Whisper made up on noise: kept for the final count, never shown
         if any(is_outro(l) for l in shown):            # a copy that may be withdrawn later: its chunk is written again then
             vars(self).setdefault("outro_chunks", {})[i] = (lines, sum(1 for l in lines if l.get("made_up")))
-        vars(self).setdefault("shown", []).extend(shown)
+        track_shown = vars(self).setdefault("shown", [])
+        track_shown.extend(shown)
+        times = [l["t"] for l in shown if "text" in l]
+        remarked = mark_doubt(track_shown, since=min(times)) if times else []    # the final pass marks them anew
         if EVENTS:
             for line in shown:
                 ev("LINE", json.dumps(dict(line, live=True), ensure_ascii=False))
+            here = {id(l) for l in shown}
+            for line in remarked:
+                if id(line) not in here:
+                    ev("LINE", json.dumps(dict(line, live=True), ensure_ascii=False))
         self.decoded_chunk = (i, lines)
         if translate and any("text" in l for l in shown):
             translate(shown)                           # queued: the line is on screen already, its translation follows
@@ -4412,6 +4434,30 @@ FULL_WINDOW_UNSURE = "a full-window line over speech a retry in pieces did not r
 # timed into Whisper's padding past the piece's audio. Re-checked on those recordings, a retry's piece of 3.1 s once
 # (in 12 retries of that chunk) gave 19 words timed over 30 s, at -0.39 among garbled lines.
 FULL_WINDOW_PIECE = "a full-window line from a piece, timed past the piece's audio"
+# Signs that Whisper may have made a line up (1.20.0, mark_doubt): shown, never a reason to leave a line out. A line
+# whose signs weigh DOUBT_STRENGTH or more is doubtful: the window greys it, the text files mark it "[doubtful: …]"
+# after the speaker (fmt). Signs and weights come from an audit of ten real recordings, judged from the text alone
+# (without listening) and made before 1.16.0's filters; bad = made up, misheard or in the wrong language, out of the
+# lines judged bad or real: no-speech 30 of 37 (the 7 real: quiet speech, a quiet TV scene), fast 8 of 8, quiet 5 of 6,
+# repeated 79 of 158 (the real ones a video's catchphrases), copy 19 of 50, loop 10 of 29 ("No, no, no, no" is real),
+# no-speech-audible 40 of 99, quick 16 of 57, lang-island 44 of 52. Lines weighing 3 or more were bad 49 times and
+# real 27 times (39 unsure); lines weighing 2, bad 83 times and real 99: so a weight of 2 is not enough to grey a line.
+# The audit heard each track as a whole; mt.py hears a chunk at a time (_hear), and 1.16.0 to 1.19.0 already leave out
+# many of the lines those numbers count, so on new transcripts the shares are not known.
+DOUBT_WEIGHTS = {"no-speech": 3, "loop": 2, "fast": 2, "copy": 2, "repeated": 2, "quiet": 1, "no-speech-audible": 1,
+                 "quick": 1, "copy-short": 1, "repeated-short": 1, "lang-island": 1, "past-audio": 1}
+DOUBT_STRENGTH = 3
+# What the speech detector heard under a line just decoded (screen_made_up puts them, from _sp and _db): kept as they
+# are, since a checkpoint's lines no longer have what they came from.
+AUDIO_SIGNS = ("no-speech", "no-speech-audible", "quiet")
+AUDIBLE_DB = -10.0          # no speech heard under a line this close to the chunk's speech level: something is audible
+QUIET_SIGN_DB = -25.0       # quiet: the line 25 dB or more under its chunk's speech level
+FAST_LPS = 30.0             # fast: more than 30 letters a second (Han, kana and Hangul count 2.5), quick: more than 20
+QUICK_LPS = 20.0
+SPEED_MIN_S = 0.3           # a shorter line has no speed: its times are rounded to 0.1 s
+COPY_S = 10.0               # copy: the same text as the line before it on the track, at most 10 s later
+REPEAT_S = 600.0            # repeated: the same text REPEAT_TIMES times or more on the track within 10 minutes
+REPEAT_TIMES = 3
 
 
 def _has_word(text):
@@ -4426,6 +4472,12 @@ def _no_duration(line):
     return bool(end) and end - line["t"] <= NO_DURATION_S
 
 
+def _word_key(word):
+    """A word as loops compare it (_cut_loops, _looped): its letters and digits, case folded (NFKC, str.casefold,
+    Python's \\w without '_'); '' for a word with none."""
+    return "".join(re.findall(r"[^\W_]", unicodedata.normalize("NFKC", word).casefold()))
+
+
 def _cut_loops(text):
     """The text with every decode loop (LOOP_TIMES or more copies in a row of the same 1 to LOOP_WORDS words) cut to
     LOOP_KEEP copies and a word "…"; the text itself when there is none. Words are split at white space (str.split) and
@@ -4433,7 +4485,7 @@ def _cut_loops(text):
     copies of one word; a word with no letter or digit never starts a copy. A cut line's words are joined by one space.
     Cutting again changes nothing ("…" has no letter, so the copies before it stay at LOOP_KEEP)."""
     words = text.split()
-    keys = ["".join(re.findall(r"[^\W_]", unicodedata.normalize("NFKC", w).casefold())) for w in words]
+    keys = [_word_key(w) for w in words]
     out, i, cut = [], 0, False
     while i < len(words):
         for n in range(1, LOOP_WORDS + 1):
@@ -4606,8 +4658,10 @@ def screen_made_up(lines, audio_end=None, context="media", mic=False):
     """The lines of one chunk (or piece), with those Whisper made up on noise marked (`made_up`: why), credit
     sentences trimmed off the ends of real ones and decode loops cut (_cut_loops). The marked lines are kept in the
     checkpoint (they are counted at the end) but never shown, translated or written. audio_end: where the chunk's audio
-    ends, in seconds (decode_chunk passes it; see made_up); mic: a microphone track (see made_up). The values only a
-    fresh decode has (_lp, _temp, _cr, _sp, _db) are removed. Running it again on the same lines changes nothing."""
+    ends, in seconds (decode_chunk passes it; see made_up); mic: a microphone track (see made_up). A line kept gets the
+    signs of doubt in what the speech detector heard under it (_audio_signs, in `doubt`; mark_doubt adds the others).
+    The values only a fresh decode has (_lp, _temp, _cr, _sp, _db) are removed. Running it again on the same lines
+    changes nothing."""
     spoken = [l for l in lines if "text" in l]
     for line in spoken:
         if line.get("made_up"):
@@ -4620,6 +4674,12 @@ def screen_made_up(lines, audio_end=None, context="media", mic=False):
                 why = made_up(line, alone=len(spoken) == 1, audio_end=audio_end, context=context, mic=mic)
         if why:
             line["made_up"] = why
+        elif "_sp" in line or "_db" in line:           # heard just now: the detector's signs replace any earlier ones
+            signs = _audio_signs(line) + [s for s in line.get("doubt", ()) if s not in AUDIO_SIGNS]
+            if signs:
+                line["doubt"] = signs
+            else:
+                line.pop("doubt", None)
     for line in lines:
         for key in ("_lp", "_temp", "_cr", "_sp", "_db"):
             line.pop(key, None)
@@ -4686,6 +4746,128 @@ def mark_repeated_outros(track, lines, times=3):
 def made_up_note(count, position=None):
     return (f"{count} line{'s' if count != 1 else ''} that Whisper makes up on noise (subtitle credits, outros said again and "
             f"again) {'was' if count == 1 else 'were'} left out" + (f" on track {position[0]}" if position else ""))
+
+
+def _audio_signs(line):
+    """The signs of doubt in what the speech detector heard under a line just decoded (_sp, _db: _hear): no-speech when
+    it heard no speech (_sp under NO_SPEECH_P), no-speech-audible instead when the line is within AUDIBLE_DB of its
+    chunk's speech level (something is audible there: a far voice, music, a TV), quiet when it is QUIET_SIGN_DB or more
+    under it."""
+    heard, level = line.get("_sp"), line.get("_db")
+    signs = []
+    if heard is not None and heard < NO_SPEECH_P:
+        signs.append("no-speech-audible" if level is not None and level > AUDIBLE_DB else "no-speech")
+    if level is not None and level <= QUIET_SIGN_DB:
+        signs.append("quiet")
+    return signs
+
+
+def _letters(text):
+    """The letters of a text, for its speed: Han, kana and Hangul count 2.5 (one is a syllable or more; such a text has
+    a half to a third of the characters of its English translation). A letter is what str.isalpha takes."""
+    n = 0.0
+    for ch in text:
+        if ch.isalpha():
+            n += 2.5 if "\u3040" <= ch <= "\u30ff" or "\u3400" <= ch <= "\u9fff" or "\uac00" <= ch <= "\ud7af" else 1.0
+    return n
+
+
+def _looped(text):
+    """Whether the text holds a loop: one word 4 times, or a phrase of 2 to LOOP_WORDS words 3 times, back to back, or a
+    loop _cut_loops already cut (LOOP_KEEP copies of one word before its "…"). Words are compared as _cut_loops
+    compares them (_word_key); a word without a letter or digit is passed over. "Да, да, да" is no loop; "No, no, no,
+    no" is one, and often real: a sign, not proof."""
+    keys = []
+    for word in text.split():
+        key = _word_key(word)
+        if key or word == "…":
+            keys.append(key or None)                  # None: the end of a cut loop
+    for n, times in ((1, 4), *((n, 3) for n in range(2, LOOP_WORDS + 1))):
+        for s in range(len(keys) - n + 1):
+            unit = keys[s:s + n]
+            if None in unit:
+                continue
+            k = 1
+            while keys[s + k * n:s + (k + 1) * n] == unit:
+                k += 1
+            if k >= times or (n == 1 and k >= LOOP_KEEP and keys[s + k:s + k + 1] == [None]):
+                return True
+    return False
+
+
+def mark_doubt(lines, audio_end=None, since=None):
+    """Puts the signs of doubt on the spoken lines of one track (a call's side; a recording's whole track, whoever
+    speaks) not marked made up, taken in time order: `doubt`, the signs, strongest first (DOUBT_WEIGHTS, then their
+    order there; no key without one), and `doubtful`: true when they weigh DOUBT_STRENGTH or more (no key otherwise).
+    The speech detector's signs (AUDIO_SIGNS, put by screen_made_up) stay as they are; the others are worked out again
+    each time: loop (_looped), fast and quick (letters a second, _letters, over FAST_LPS or QUICK_LPS, for a line of
+    SPEED_MIN_S or more), copy (the same text, outro_key, of 2 words or more as the line before it, at most COPY_S
+    later; copy-short: fewer than 3 different words), repeated (the same text of 3 words or more REPEAT_TIMES times
+    within REPEAT_S: every copy in such a run; repeated-short: fewer than 3 different words), lang-island (decoded again
+    in the track's main language: redo_islands' `island`) and past-audio (it starts at or after audio_end; without
+    audio_end such a sign stays as it is). since: the newest chunk's first time; only the lines from since - REPEAT_S on
+    can change then (a line further back has no new neighbour), and only those from since - 2 * REPEAT_S on are read.
+    Returns the lines whose marks changed, in time order."""
+    spoken = sorted((l for l in lines if "text" in l and not l.get("made_up")), key=lambda l: l["t"])
+    if since is not None:
+        spoken = [l for l in spoken if l["t"] >= since - 2 * REPEAT_S]
+    signs = {id(l): [s for s in l.get("doubt", ()) if s in AUDIO_SIGNS or (s == "past-audio" and audio_end is None)]
+             for l in spoken}
+    keys = {id(l): outro_key(l) for l in spoken}
+    for line in spoken:
+        own = signs[id(line)]
+        if _looped(line["text"]):
+            own.append("loop")
+        seconds = (line.get("end") or line["t"]) - line["t"]
+        speed = _letters(line["text"]) / seconds if seconds >= SPEED_MIN_S else 0.0
+        if speed > FAST_LPS:
+            own.append("fast")
+        elif speed > QUICK_LPS:
+            own.append("quick")
+        if "island" in line:
+            own.append("lang-island")
+        if audio_end is not None and line["t"] >= audio_end:
+            own.append("past-audio")
+    for before, line in zip(spoken, spoken[1:]):
+        words = keys[id(line)].split()
+        if len(words) >= 2 and keys[id(line)] == keys[id(before)] and line["t"] - before["t"] <= COPY_S:
+            signs[id(line)].append("copy" if len(set(words)) >= 3 else "copy-short")
+    runs = collections.defaultdict(list)
+    for line in spoken:
+        words = keys[id(line)].split()
+        if len(words) < 3:
+            continue
+        run = runs[keys[id(line)]] = [l for l in runs[keys[id(line)]] if line["t"] - l["t"] <= REPEAT_S] + [line]
+        if len(run) >= REPEAT_TIMES:
+            sign = "repeated" if len(set(words)) >= 3 else "repeated-short"
+            for l in run:
+                if sign not in signs[id(l)]:
+                    signs[id(l)].append(sign)
+    order = list(DOUBT_WEIGHTS)
+    changed = []
+    for line in spoken:
+        if since is not None and line["t"] < since - REPEAT_S:
+            continue
+        got = sorted(set(signs[id(line)]), key=lambda s: (-DOUBT_WEIGHTS[s], order.index(s)))
+        doubtful = sum(DOUBT_WEIGHTS[s] for s in got) >= DOUBT_STRENGTH
+        if got != line.get("doubt", []) or doubtful != bool(line.get("doubtful")):
+            changed.append(line)
+        if got:
+            line["doubt"] = got
+        else:
+            line.pop("doubt", None)
+        if doubtful:
+            line["doubtful"] = True
+        else:
+            line.pop("doubtful", None)
+    return changed
+
+
+def doubt_note(count, position=None):
+    """The note on the lines mark_doubt marked doubtful."""
+    it = "it" if count == 1 else "them"
+    return (f"{count} line{'s' if count != 1 else ''}" + (f" on track {position[0]}" if position else "")
+            + f" marked doubtful: Whisper may have made {it} up (the mark names the signs); kept, check {it} against the audio")
 
 
 def segment_lines(segs, a, lang, conf, guess, speaker):
@@ -5265,6 +5447,7 @@ def merge_call(mine, theirs, me="You", them="Them", echo=True, keep_labels=False
             if kept is not None:
                 trimmed.append(kept)
         mine = trimmed
+        mark_doubt(mine)                               # a line trimmed or left out changes the signs (copies, speed)
     return sorted(mine + theirs, key=lambda l: l["t"])      # a stable sort: at the same second the microphone comes first
 
 
@@ -5312,6 +5495,11 @@ def transcribe_call(mic, system, d, me="You", them="Them", language=None, granul
         if problems is not None:
             problems.append(text)
     lines = in_time_order(header_notes(notes) + extra + merge_call(mine, theirs, me, them, echo, keep_labels=speakers is not None))
+    doubtful = sum(1 for l in lines if l.get("doubtful"))
+    if doubtful:                                       # both sides, after the echo was trimmed
+        text = doubt_note(doubtful)
+        lines.append({"t": max((l["t"] for l in lines if l.get("t") is not None), default=0), "note": text})
+        note(text)
     if EVENTS:                      # the window saw each track as it was decoded; now the merged, echo-trimmed conversation
         ev("CLEAR")
         for line in lines:
@@ -6716,7 +6904,11 @@ def translate_live(lines, targets, offline=False, source=None):
 
 # ---------- output ----------
 ZWSP = "\u200b"      # a zero-width space marks a line whose own text starts with "<" (see fmt)
-LINE = re.compile(r"^\[(\d+):(\d\d):(\d\d)\] \[([^\]?\s]+)(\?)?\] (?:<([^<>]+)> )?(.*)$")
+# A doubtful line's mark (mark_doubt), after the speaker: "[doubtful: no-speech, loop] ". A text that itself starts with
+# "[doubtful" gets the zero-width space, so it is never read as one.
+DOUBT_MARK = "[doubtful"
+LINE = re.compile(r"^\[(\d+):(\d\d):(\d\d)\] \[([^\]?\s]+)(\?)?\] (?:<([^<>]+)> )?"
+                  r"(\[doubtful(?:: ([a-z][a-z-]*(?:, [a-z][a-z-]*)*))?\] )?(.*)$")
 NOTE_LINE = re.compile(r"^# (?:\[(\d+):(\d\d):(\d\d)\] )?(.*)$")      # a note: not speech, never translated
 
 
@@ -6733,14 +6925,18 @@ def fmt(line, text=None, names=None):
     tag = line["lang"] + ("?" if line["conf"] < LOW_CONF or line.get("guess") else "")
     speaker = (names or {}).get(line.get("speaker"), line.get("speaker"))   # "Speaker 1" renamed to a real name
     who = f"<{speaker}> " if speaker else ""                                  # who spoke
+    doubt = line.get("doubt") or []
+    mark = (DOUBT_MARK + (": " + ", ".join(doubt) if doubt else "") + "] ") if line.get("doubtful") else ""
     body = text or line["text"]
-    if not who and body.startswith("<"):
-        body = ZWSP + body          # Whisper's own "<laughs>" must not be read as a speaker name
-    return f"[{t // 3600:02}:{t % 3600 // 60:02}:{t % 60:02}] [{tag}] {who}{body}"
+    if (not who and body.startswith("<")) or body.startswith(DOUBT_MARK):
+        body = ZWSP + body          # Whisper's own "<laughs>" must not be read as a speaker name, nor a text as the mark
+    return f"[{t // 3600:02}:{t % 3600 // 60:02}:{t % 60:02}] [{tag}] {who}{mark}{body}"
 
 
 def parse_transcript(text):
-    """Load a transcript text: our own '[hh:mm:ss] [xx] text' lines (a call's also '<Name> ' before the text); any other non-empty line is kept as plain text."""
+    """Load a transcript text: our own '[hh:mm:ss] [xx] text' lines (a call's also '<Name> ' before the text, a doubtful
+    line '[doubtful: signs] ' after it, read back as `doubtful` and `doubt`); any other non-empty line is kept as plain
+    text."""
     lines = []
     for raw in text.splitlines():
         raw = raw.strip()
@@ -6753,11 +6949,15 @@ def parse_transcript(text):
             continue
         m = LINE.match(raw)
         if m:
-            h, mi, sec, lang, guess, speaker, body = m.groups()
+            h, mi, sec, lang, guess, speaker, marked, doubt, body = m.groups()
             body = body.removeprefix(ZWSP)
             line = {"t": int(h) * 3600 + int(mi) * 60 + int(sec), "lang": lang, "conf": 0.0 if guess else 1.0, "text": body}
             if speaker:
                 line["speaker"] = speaker
+            if marked:
+                if doubt:
+                    line["doubt"] = doubt.split(", ")
+                line["doubtful"] = True
             lines.append(line)
         else:
             lines.append({"t": None, "lang": None, "conf": 1.0, "text": raw})

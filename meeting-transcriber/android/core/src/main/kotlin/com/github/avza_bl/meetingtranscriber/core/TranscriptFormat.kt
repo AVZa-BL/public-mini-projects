@@ -30,6 +30,10 @@ data class TranscriptLine(
     val logprob: Double? = null,
     val temperature: Double? = null,
     val compression: Double? = null,
+    /** The signs that Whisper may have made the line up, strongest first ([Doubt.mark]); empty: none. */
+    val doubt: List<String> = emptyList(),
+    /** The signs weigh [Doubt.STRENGTH] or more: the line is greyed and marked `[doubtful: signs]` in the files. */
+    val doubtful: Boolean = false,
 ) {
     val isNote: Boolean get() = note != null
 
@@ -37,7 +41,8 @@ data class TranscriptLine(
     val isSpeech: Boolean get() = text != null
 
     /** The keys mt.py writes: a note is {t, note}; speech is {t, end, lang, conf, text}, guess only when true, speaker
-     *  and made_up only when set. `t` is written as null when there is none. */
+     *  and made_up only when set, doubt only when there are signs, doubtful only when true. `t` is written as null when
+     *  there is none. */
     fun toJson(): Json {
         note?.let { return Json.obj("t" to Json.of(t), "note" to Json.Str(it)) }
         return Json.obj(
@@ -49,6 +54,8 @@ data class TranscriptLine(
             "guess" to if (guess) Json.Bool(true) else null,
             "speaker" to speaker?.let(Json::Str),
             "made_up" to madeUp?.let(Json::Str),
+            "doubt" to if (doubt.isNotEmpty()) Json.of(doubt) else null,
+            "doubtful" to if (doubtful) Json.Bool(true) else null,
         )
     }
 
@@ -65,7 +72,7 @@ data class TranscriptLine(
             return TranscriptLine(
                 t = v["t"].double, end = v["end"].double, lang = v["lang"].string, conf = v["conf"].double ?: 1.0,
                 text = v["text"].string ?: "", guess = v["guess"].bool ?: false, speaker = v["speaker"].string,
-                madeUp = v["made_up"].string,
+                madeUp = v["made_up"].string, doubt = v["doubt"].strings, doubtful = v["doubtful"].bool ?: false,
             )
         }
     }
@@ -93,7 +100,8 @@ enum class PauseReason(val text: String) {
 }
 
 object Transcript {
-    /** mt.py:5614: put in front of a text that starts with "<" when the line has no speaker. */
+    /** mt.py ZWSP: put in front of a text that starts with "<" when the line has no speaker, and of a text that starts
+     *  like the mark ([Doubt.MARK]). */
     const val ZWSP = "\u200B"
 
     /** mt.py:54 LOW_CONF: below it the tag is written as a guess, `[xx?]`. */
@@ -109,8 +117,9 @@ object Transcript {
             PyText.pad2(Math.floorMod(t, 60L))
     }
 
-    /** fmt (mt.py:5619-5635) without speaker renames: one line of a transcript file. [text], when not null or empty,
-     *  is written in place of the line's own (a translation). */
+    /** fmt (mt.py) without speaker renames: one line of a transcript file. [text], when not null or empty, is written
+     *  in place of the line's own (a translation). A doubtful line has the mark after the speaker:
+     *  `[doubtful: s1, s2] `, or `[doubtful] ` without signs. */
     fun format(line: TranscriptLine, text: String? = null): String {
         line.note?.let { note -> return "# " + (line.t?.let { "[${hms(it)}] " } ?: "") + note }
         val body = if (!text.isNullOrEmpty()) text else line.text ?: ""
@@ -118,8 +127,10 @@ object Transcript {
         val tag = (line.lang ?: "") + if (line.conf < LOW_CONF || line.guess) "?" else ""
         val speaker = line.speaker ?: ""
         val who = if (speaker.isEmpty()) "" else "<$speaker> "
-        val written = if (who.isEmpty() && body.startsWith("<")) ZWSP + body else body
-        return "[${hms(t)}] [$tag] $who$written"
+        val mark = if (line.doubtful) Doubt.MARK + (if (line.doubt.isEmpty()) "" else ": " + line.doubt.joinToString(", ")) + "] "
+                   else ""
+        val written = if ((who.isEmpty() && body.startsWith("<")) || body.startsWith(Doubt.MARK)) ZWSP + body else body
+        return "[${hms(t)}] [$tag] $who$mark$written"
     }
 
     /** render (mt.py:5663-5665): every line and LF. [texts] (a translation) are paired as zip() pairs them, so the
@@ -135,8 +146,8 @@ object Transcript {
         return out.toString()
     }
 
-    /** parse_transcript (mt.py:5638-5660): our own lines and notes; any other non-empty line is kept as plain text.
-     *  `[xx?]` reads back as conf 0.0, `[xx]` as 1.0. */
+    /** parse_transcript (mt.py): our own lines and notes; any other non-empty line is kept as plain text. `[xx?]`
+     *  reads back as conf 0.0, `[xx]` as 1.0; the mark of a doubtful line as `doubtful` and its signs as `doubt`. */
     fun parse(text: String): List<TranscriptLine> {
         val lines = ArrayList<TranscriptLine>()
         for (rawLine in PyText.splitLines(text)) {
@@ -155,10 +166,11 @@ object Transcript {
                 var body = m.body
                 if (body < to && s[body] == 0x200B) body++
                 lines.add(
-                    TranscriptLine.speech(
+                    TranscriptLine(
                         t = m.t.toDouble(), lang = PyText.string(s, m.langFrom, m.langTo), conf = if (m.guess) 0.0 else 1.0,
                         text = PyText.string(s, body, to),
                         speaker = m.speaker?.let { PyText.string(s, it.first, it.last + 1) },
+                        doubt = m.doubt ?: emptyList(), doubtful = m.doubt != null,
                     ),
                 )
             } else {
@@ -220,6 +232,14 @@ object Transcript {
         val paused = PyText.roundToLong(pausedS)
         val length = if (paused >= 60) "${Math.floorDiv(paused, 60L)} min ${Math.floorMod(paused, 60L)} s" else "$paused s"
         return "[${hms(recordedS)}] Paused here for $length" + (reason?.let { " (${it.text})" } ?: "")
+    }
+
+    /** doubt_note (mt.py): how many lines [Doubt.mark] marked doubtful; [track] is mt.py's position[0], null on the
+     *  phone (one track). */
+    fun doubtNote(count: Int, track: Int? = null): String {
+        val them = if (count == 1) "it" else "them"
+        return "$count line${if (count != 1) "s" else ""}" + (track?.let { " on track $it" } ?: "") +
+            " marked doubtful: Whisper may have made $them up (the mark names the signs); kept, check $them against the audio"
     }
 
     /** made_up_note (mt.py:4001-4003); [track] is mt.py's position[0], null on the phone (one track). */
@@ -307,10 +327,12 @@ object Transcript {
         return Pair(null, from + 2)
     }
 
+    /** [doubt]: the signs of the mark, empty for `[doubtful] `; null without a mark. */
     private class SpeechMatch(val t: Long, val langFrom: Int, val langTo: Int, val guess: Boolean, val speaker: IntRange?,
-                              val body: Int)
+                              val doubt: List<String>?, val body: Int)
 
-    /** LINE `^\[(\d+):(\d\d):(\d\d)\] \[([^\]?\s]+)(\?)?\] (?:<([^<>]+)> )?(.*)$` (mt.py:5615) on a stripped line. */
+    /** LINE (mt.py) on a stripped line:
+     *  `^\[(\d+):(\d\d):(\d\d)\] \[([^\]?\s]+)(\?)?\] (?:<([^<>]+)> )?(\[doubtful(?:: ([a-z][a-z-]*(?:, [a-z][a-z-]*)*))?\] )?(.*)$` */
     private fun matchSpeech(s: IntArray, from: Int, to: Int): SpeechMatch? {
         val (t, after) = matchTime(s, from, to) ?: return null
         var k = after
@@ -337,7 +359,30 @@ object Transcript {
                 k = j + 2
             }
         }
-        return SpeechMatch(t, tagStart, tagEnd, guess, speaker, k)
+        val mark = matchMark(s, k, to)
+        return SpeechMatch(t, tagStart, tagEnd, guess, speaker, mark?.first, mark?.second ?: k)
+    }
+
+    /** `\[doubtful(?:: ([a-z][a-z-]*(?:, [a-z][a-z-]*)*))?\] ` at [from]: the signs and where the text begins. A sign is
+     *  an ASCII small letter, then small letters and "-"; anything else is no mark, and stays in the text. */
+    private fun matchMark(s: IntArray, from: Int, to: Int): Pair<List<String>, Int>? {
+        val head = PyText.codePoints(Doubt.MARK)
+        if (to - from < head.size) return null
+        for (j in head.indices) if (s[from + j] != head[j]) return null
+        var k = from + head.size
+        val signs = ArrayList<String>()
+        if (k + 1 < to && s[k] == ':'.code && s[k + 1] == ' '.code) {
+            k += 2
+            while (true) {
+                val start = k
+                if (k >= to || s[k] !in 'a'.code..'z'.code) return null
+                while (k < to && (s[k] in 'a'.code..'z'.code || s[k] == '-'.code)) k++
+                signs.add(PyText.string(s, start, k))
+                if (k + 1 < to && s[k] == ','.code && s[k + 1] == ' '.code) k += 2 else break
+            }
+        }
+        if (k + 1 >= to || s[k] != ']'.code || s[k + 1] != ' '.code) return null
+        return Pair(signs, k + 2)
     }
 
     /** header_notes' `\[(\d+):(\d\d):(\d\d)\]\s+(.+)$` (re.match on the stripped note): the time and where the text

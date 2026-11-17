@@ -2,6 +2,7 @@ package com.github.avza_bl.meetingtranscriber.engine
 
 import com.github.avza_bl.meetingtranscriber.core.ChunkCheckpoint
 import com.github.avza_bl.meetingtranscriber.core.Chunking
+import com.github.avza_bl.meetingtranscriber.core.Doubt
 import com.github.avza_bl.meetingtranscriber.core.Granularity
 import com.github.avza_bl.meetingtranscriber.core.MadeUpRules
 import com.github.avza_bl.meetingtranscriber.core.OutroTrack
@@ -78,7 +79,8 @@ class LiveTrack(val granularity: Granularity, private val source: AudioSource) {
 
 /** What the record screen shows of the live transcript. */
 data class LiveUpdate(
-    /** The lines decoded so far, without those Whisper made up. */
+    /** The lines decoded so far, without those Whisper made up, with the signs that it may have made them up
+     *  (Doubt.mark, worked out again over the whole track each time: a later copy can mark an earlier line). */
     val lines: List<TranscriptLine>,
     val backlogS: Double,
     val chunksDone: Int,
@@ -172,7 +174,7 @@ class LiveWorker(
         for (c in withdrawn) checkpoint(ChunkCheckpoint(spans[c].start, spans[c].end, model, all[c]))
         checkpoint(ChunkCheckpoint(span.start, span.end, model, all.last()))
         track.done(span)
-        publish(LiveUpdate(MadeUpRules.withoutMadeUp(outros.lines), track.backlogS, spans.size))
+        publish(LiveUpdate(Doubt.mark(rules, MadeUpRules.withoutMadeUp(outros.lines)), track.backlogS, spans.size))
     }
 
     /** Waits for more audio; [stop]'s interrupt ends the wait and the loop. */

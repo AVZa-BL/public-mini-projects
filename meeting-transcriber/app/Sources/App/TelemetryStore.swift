@@ -238,6 +238,8 @@ enum Palette {
     static let warningText = Color(nsColor: .systemOrange)
     static let bad = Color(nsColor: .systemRed)
     static let grid = Color(nsColor: .separatorColor)
+    /// A doubtful line (signs that Whisper made it up): fainter than a live line's secondary grey.
+    static let doubtful = Color(nsColor: .tertiaryLabelColor)
 
     static let speakers: [Color] = [.blue, .green, .purple, .orange, .pink, .teal, .indigo, .brown]
 

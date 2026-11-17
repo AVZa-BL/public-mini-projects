@@ -107,7 +107,8 @@ its password, the alias, the key's password) the release APK is signed with that
 it used the debug key.
 
 Tests:
-- `:core:test`: the logic ported from `mt.py` (transcript format, language choice, chunking, the made-up line filter,
+- `:core:test`: the logic ported from `mt.py` (transcript format, language choice, chunking, the made-up line filter, the
+  signs of doubt and their mark (1.20.0),
   the speed check's rules, the model list, meeting folders, the WAV header) against the shared vectors.
 - `:app:testArmReleaseUnitTest`: the app's own logic without a phone: the pipeline with a fake engine, the live cut
   rule, the WAV writer and its repair, the resumable checked download against a local server, the export folder and
@@ -149,6 +150,7 @@ None of these has been run: there was no Android phone. Note the values in brack
 | A6 | A call | During a recording, call the phone: (a) decline, (b) accept for 1 min and hang up | (a) nothing or a short pause; (b) `# [hh:mm:ss] Paused here for 1 min … (phone call)` and the recording goes on |
 | A7 | Languages | Speak 20 s English, 20 s Russian, 20 s German | Three blocks tagged en, ru, de; no `[xx?]` on clear speech |
 | A8 | Made-up lines | Record 2 min of silence and room noise | No subtitle credits or outros; a note says how many lines were left out (or none) |
+| A8b | Doubtful lines (1.20.0) | Record 1 min saying "We meet on Monday then." about every 5 s | From the second copy on the lines are grey and read `[doubtful: copy, repeated]` (live and in the meeting); a note says how many lines are marked; Share > Text files has the same marks |
 | A9 | Translation | Settings > Translation languages > English > Download; the meeting > Translate to… > English | An English tab, and `<name>.English.txt` with the same times and tags (Share > Text files) |
 | A10 | To the Mac | The zip above | The Mac app lists the meeting as unfinished; Transcribe gives a Mac transcript |
 | A11 | Battery and heat | Battery % before and after A3 and its transcription | [battery % used], [the meeting's info: thermal] |

@@ -243,7 +243,10 @@ final class LiveWorker: @unchecked Sendable {
                 return false
             }
         }
-        publish(LiveUpdate(lines: MadeUpRules.withoutMadeUp(outros.lines), backlogS: track.backlogS))
+        // The signs that a line may be made up, worked out again over the whole track: a later copy can mark an
+        // earlier line.
+        publish(LiveUpdate(lines: Doubt.mark(MadeUpRules.withoutMadeUp(outros.lines), rules: decoder.rules),
+                           backlogS: track.backlogS))
         return true
     }
 }
