@@ -242,7 +242,8 @@ What they do (version 1):
 - **Transcribe on the phone**, after the recording (the default) or live while it runs when the phone is fast enough.
   Every line carries its language, in the same format as `mt.py`: [shared/FORMAT.md](shared/FORMAT.md). The language is
   recognised per stretch of speech among Whisper's ~100, unless you choose the languages spoken. Whisper's made-up lines
-  (subtitle credits, outros on silence) are left out by the same rules as `mt.py`'s.
+  (subtitle credits, outros on silence) are left out by the same rules as `mt.py`'s, except the speech detector's
+  checks of 1.17.0 (its detectors give no speech probability yet).
 - **A speed check on first use** times a 30 s clip (English, German and Russian) with each candidate model and chooses the
   largest one the phone runs fast enough: on the iPhone WhisperKit's Core ML models up to the compressed large-v3-turbo
   (627 MB), on Android whisper.cpp from tiny (bundled) up to large-v3-turbo (574 MB). Settings has *Measure again* and a
@@ -723,7 +724,15 @@ less after its start; in ten real recordings all 10 such lines were made up) are
 one to four words eight times or more in a row) is cut to three copies and "…" ("God God God …"); "No, no, no, no." and
 "Gut, gut, gut, gut." stay as they are. Romanian video phrases are in the lists too ("Nu uitați să vă abonați la canalul meu",
 "Vă mulțumesc pentru vizionare", "Să ne vedem la următoarea rețetă"); a bare "Abonați-vă" is an outro that needs a sign, and
-"Mulțumesc", "Mersi" and "La revedere" are short thanks and goodbyes, never dropped by their text. What still gets through:
+"Mulțumesc", "Mersi" and "La revedere" are short thanks and goodbyes, never dropped by their text. Since 1.17.0 a recording
+or call also asks the speech detector (Silero, the model that cuts the speech into chunks) what it heard under each new line:
+a short thanks on your microphone (a recording's microphone or your side of a call, never the computer's sound) where it heard
+no speech, and a line 20 dB or more under the speech of its chunk where it heard none, are left out. In those ten recordings
+17 of 17 such thanks were made up, and 4 of 5 such quiet lines (the fifth unsure); a line where no speech is heard is no sign
+on its own, since 7 real lines there were quiet speech or a quiet TV. In any file, a line of 20 words or fewer that Whisper
+spread over 29.5 s or more of its 30 s window (12 of 12 made up there, two of them in place of 30 s of the other side's
+clear speech) has its stretch decoded again in smaller pieces: what the pieces say stands; when they say the same words
+again, or nothing, the line is left out. The phones do not do these three checks yet. What still gets through:
 fluent or garbled sentences Whisper writes on wordless voice, song or murmur ("I don't understand.", "Gut, gut, gut, gut."),
 and a short thanks or goodbye at speaking speed; no measured sign tells them apart from real speech. The patterns (146,
 collected from those reports and from other projects' filters) are in `mt.py` above `segment_lines`, and the tests check them
@@ -1059,7 +1068,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.16.0.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.17.0.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1074,6 +1083,9 @@ sometimes gives instead of a translation when the source is noise ("It seems you
 1.16.0 leaves out more of what Whisper makes up (see *What Whisper makes up on noise is left out*): lines with no letter or
 digit, lines without duration and Romanian video phrases, and it cuts decode loops to three copies; the iPhone and Android apps
 do the same (`MadeUp.swift`, `MadeUp.kt`, with the new constants in `shared/made_up.json`).
+1.17.0 asks the speech detector what it heard under each line of a recording or call, and decodes again a short line
+Whisper spread over its whole window (see *What Whisper makes up on noise is left out*). The phone apps keep the rules of
+1.16.0: their speech detectors give no probability per frame.
 
 ## Tests
 

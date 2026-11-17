@@ -961,7 +961,9 @@
    {"cut":"Go, go, go! …","text":"Go, go, go! …"},
    {"cut":"! ! ! ! ! ! ! ! word","text":"! ! ! ! ! ! ! ! word"},
    {"cut":"Oh, la la la … c'est la vie.","text":"Oh, la la la la la la la la la, c'est la vie."},
-   {"cut":"Oh, la la la … c'est la vie.","text":"Oh, la la la … c'est la vie."}
+   {"cut":"Oh, la la la … c'est la vie.","text":"Oh, la la la … c'est la vie."},
+   {"cut":"Thanks so much!","text":"Thanks so much!"},
+   {"cut":"Music","text":"Music"}
   ],
   "duration": [
    {"end":12.3,"made_up":"no duration","t":12.3},
@@ -1473,7 +1475,9 @@
    {"key":"Go, go, go! ...","text":"Go, go, go! …"},
    {"key":"! ! ! ! ! ! ! ! word","text":"! ! ! ! ! ! ! ! word"},
    {"key":"Oh, la la la la la la la la la, c'est la vie.","text":"Oh, la la la la la la la la la, c'est la vie."},
-   {"key":"Oh, la la la ... c'est la vie.","text":"Oh, la la la … c'est la vie."}
+   {"key":"Oh, la la la ... c'est la vie.","text":"Oh, la la la … c'est la vie."},
+   {"key":"Thanks so much!","text":"Thanks so much!"},
+   {"key":"Music","text":"Music"}
   ],
   "outro_key": [
    {"is_outro":false,"key":"субтитры сделал dimatorzok","text":"Субтитры сделал DimaTorzok"},
@@ -1973,7 +1977,9 @@
    {"is_outro":false,"key":"go go go","text":"Go, go, go! …"},
    {"is_outro":false,"key":"word","text":"! ! ! ! ! ! ! ! word"},
    {"is_outro":false,"key":"oh la la la la la la la la la c est la vie","text":"Oh, la la la la la la la la la, c'est la vie."},
-   {"is_outro":false,"key":"oh la la la c est la vie","text":"Oh, la la la … c'est la vie."}
+   {"is_outro":false,"key":"oh la la la c est la vie","text":"Oh, la la la … c'est la vie."},
+   {"is_outro":false,"key":"thanks so much","text":"Thanks so much!"},
+   {"is_outro":false,"key":"music","text":"Music"}
   ],
   "repeated": {
    "drop": [

@@ -36,7 +36,7 @@ class MadeUpTest {
     @Test
     fun everyMadeUpVector() {
         val vectors = Fixtures.madeUpVectors.array
-        assertEquals(498, vectors.size)
+        assertEquals(500, vectors.size)
         val failures = ArrayList<String>()
         var cases = 0
         for (v in vectors) {
@@ -57,14 +57,14 @@ class MadeUpTest {
                 }
             }
         }
-        assertEquals(498 * 8, cases)
+        assertEquals(500 * 8, cases)
         assertNoFailures(failures)
     }
 
     @Test
     fun matchKey() {
         val vectors = core["match_key"].array
-        assertEquals(498, vectors.size)
+        assertEquals(500, vectors.size)
         assertNoFailures(vectors.mapNotNull { v ->
             val got = rules.matchKey(v["text"].string!!)
             if (got != v["key"].string) "${v["text"]}: $got" else null
@@ -93,7 +93,7 @@ class MadeUpTest {
     @Test
     fun outroKey() {
         val vectors = core["outro_key"].array
-        assertEquals(498, vectors.size)
+        assertEquals(500, vectors.size)
         assertNoFailures(vectors.mapNotNull { v ->
             val text = v["text"].string!!
             val key = rules.outroKey(text)
@@ -136,7 +136,7 @@ class MadeUpTest {
     @Test
     fun cutLoops() {
         val vectors = core["cut_loops"].array
-        assertEquals(498, vectors.size)
+        assertEquals(500, vectors.size)
         var cut = 0
         assertNoFailures(vectors.mapNotNull { v ->
             val text = v["text"].string!!

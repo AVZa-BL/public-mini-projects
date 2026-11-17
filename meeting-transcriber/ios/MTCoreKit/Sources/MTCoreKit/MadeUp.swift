@@ -6,7 +6,7 @@ import Foundation
 // _stretched (3843-3852), _overhangs (3855-3858), _failed (3861-3867), made_up (3870-3896), _trim_credits
 // (3899-3917), screen_made_up (3920-3941), outro_key and is_outro (3948-3956), drop_repeated_outros (3962-3970),
 // mark_repeated_outros (3973-3998), and the final pass of transcribe_lines (2261-2264, 2297-2301). Added in 1.16.0:
-// _has_word (mt.py:4208-4211), _no_duration (4214-4217) and _cut_loops (4220-4245).
+// _has_word (mt.py:4229-4232), _no_duration (4235-4238) and _cut_loops (4241-4266).
 //
 // Matching follows made_up.json's "flags": the text matched is the match key (NFKC, runs of white space made one
 // space, ends trimmed, U+0130 and U+0131 read as "i", U+00DF and U+1E9E as U+E000), and every pattern of "lists" is
