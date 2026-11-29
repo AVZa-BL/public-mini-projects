@@ -388,6 +388,26 @@ def take_llm_slot():
     _SLOT.take()
 
 
+def let_llm_go():
+    """The translation model let go for a live recording that waits for it: a model this process's live worker handed
+    on (_LIVE_MODEL, not loaded yet into the cache) goes as well, MLX's cache is emptied and the slot given back."""
+    _LIVE_MODEL.clear()
+    release_llm()
+
+
+def hand_over_idle_llm():
+    """A processing job that keeps its TranslateGemma or Hy-MT3 loaded while it does other work (it transcribes the
+    next file of a batch; the model stays loaded between files): when a live recording waits for the one translation
+    model, the model is let go at once, so the recording's live translation does not wait through that work. The job's
+    next translation takes the slot again (take_llm_slot). Returns whether it let the model go."""
+    if not _SLOT.held or not live_waiting():
+        return False
+    let_llm_go()
+    print("The translation model was let go for the recording in progress; it is loaded again when this job translates",
+          file=sys.stderr)
+    return True
+
+
 def _mlx_clear_cache():
     """MLX's buffer cache emptied after a model is let go (on the thread that owned it); nothing without MLX."""
     mx = sys.modules.get("mlx.core")
@@ -2154,6 +2174,7 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
     allowed = parse_languages(language) if isinstance(language, str) or language is None else list(language)
     forced = allowed[0] if len(allowed) == 1 else None
 
+    hand_over_idle_llm()                               # before the audio and the speech model are loaded (a batch's next file)
     audio = load_audio(src, track)
     total = len(audio) / RATE
     resolved = resolve_granularity(granularity, allowed)
@@ -2170,6 +2191,7 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
         if EVENTS:
             ev("STAGE", "Separating speakers" + (f" (track {position[0]} of {position[1]})" if position else ""))
         segments = diarize(audio, speakers, diarizer)
+        hand_over_idle_llm()                           # the speaker separation of a long file takes minutes
         found = len({k for _, _, k in segments})
         note(f"{found} speaker{'s' if found != 1 else ''} found" + (f" on track {position[0]}" if position else ""))
     if chunks is None:
@@ -2231,6 +2253,7 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
             if cp:
                 cp.record(i, new)
             decoded += 1
+            hand_over_idle_llm()                       # a batch's next file: a model kept from the last one is not held idle
             chunk_times.append(time.monotonic() - last_tick)
         last_tick = time.monotonic()
         screened = screen_made_up(new, context=context)   # also the lines of a checkpoint written before the screening existed
@@ -5159,6 +5182,7 @@ def translate_offline(doc, target, source=None, checkpoint=None, live=None, done
     folder every finished batch is written down, so a run cut short goes on where it stopped. `live` holds the lines
     translated already ({line index: text}, live, or by TranslateGemma or Hy-MT3: `done_label` says which in the note):
     they are taken as they are, and the model is loaded only when a line is left for it."""
+    hand_over_idle_llm()                               # NLLB does not need a TranslateGemma or Hy-MT3 kept from a file before
     tgt = nllb_code(target)
     lines = doc["lines"]
     live = live or {}
@@ -5355,12 +5379,13 @@ def translate_llm_doc(doc, target, source=None, checkpoint=None, live=None):
     handle = open(log, "a", encoding="utf-8") if log and todo else None
     cut = 0                                           # lines with a piece that ran to the token limit (Hy-MT3)
     sampler, yielded = SysSampler(), False
+    loaded = _SLOT.held                               # the model is loaded already (an earlier file or target of this job)
     try:
         for k, (i, src) in enumerate(todo, 1):
             if EVENTS:
                 ev("PROG", k, len(todo))
-            if k > 1 and live_waiting():              # a live recording waits for the one translation model: hand it over
-                release_llm()                         # the model let go, MLX's cache emptied, the slot given back
+            if (k > 1 or loaded) and live_waiting():  # a live recording waits for the one translation model: hand it over
+                let_llm_go()                          # also a model the live worker of this process handed on
                 text = "Paused: the recording in progress translates live (one translation model at a time)"
                 ev("STAGE", text) if EVENTS else print(text, file=sys.stderr)
                 while live_waiting():                 # until the recording has the slot (it stops wanting it then)

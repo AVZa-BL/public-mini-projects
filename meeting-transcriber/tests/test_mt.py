@@ -5298,6 +5298,92 @@ def test_a_job_that_holds_the_slot_already_does_not_wait_for_a_waiting_recording
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="flock: the LLM slot and the live marker do nothing on Windows")
+@pytest.mark.parametrize("waiting, let_go_at", [("from_start", [0]), ("mid_file", [1]), ("nobody", [])])
+def test_a_model_kept_from_a_batchs_last_file_is_let_go_while_the_next_file_is_transcribed(monkeypatch, tmp_path, waiting,
+                                                                                           let_go_at):
+    """A batch (`transcribe a.mp3 b.mp3 --offline --translator hy --to …`) keeps its model loaded between files. A live
+    recording that waits for the one translation model gets it before the next file's audio and speech model load, or,
+    when it starts waiting during that file, after the current chunk (not after the whole file); a model the live worker
+    of this process handed on goes too. With no recording waiting the model stays loaded (no reload per file)."""
+    import numpy as np
+    spans = [{"start": 16000 * s, "end": 16000 * (s + 6)} for s in (0, 20)]
+    vad = SimpleNamespace(VadOptions=lambda **kw: None, get_speech_timestamps=lambda audio, opts: _spans_for(audio, spans))
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(vad=vad))
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
+    monkeypatch.setattr(mt, "load_audio", lambda src, track=None: np.repeat(np.arange(70, dtype="float32"), 16000))
+    seg = lambda text: {"start": 0.5, "end": 2.0, "text": text, "logprob": -0.2}      # 70 s: _spans_for scripts spans past 60 s
+    live_want = mt.FileLock("llm-want.lock")
+
+    class Engine(FakeEngine):
+        def decode(self, state, language):
+            out = super().decode(state, language)
+            if waiting == "mid_file" and len(self.calls) == 1:
+                assert live_want.try_take()                                   # a recording starts waiting during chunk 1
+            return out
+    engine = Engine([([("ru", .9)], [seg(" раз")]), ([("ru", .9)], [seg(" два")])])
+    monkeypatch.setattr(mt, "get_engine", lambda: engine)
+    monkeypatch.setattr(mt, "DATA", tmp_path / "data")
+    monkeypatch.setattr(mt, "TRANSLATOR", "hy")
+    monkeypatch.setattr(mt, "_LIVE_MODEL", {("hy", mt.HY): ("handed model", "tok")})   # as a live worker leaves it
+    let_go = []
+    monkeypatch.setattr(mt, "release_hy", lambda: (let_go.append(len(engine.calls)), mt._SLOT.free()))
+    assert mt._SLOT.try_take()                                                # the model of the batch's last file
+    if waiting == "from_start":
+        assert live_want.try_take()                                           # a live recording waits for the model
+    try:
+        lines = mt.transcribe_lines(tmp_path / "b.wav", "ru")
+        assert [l["text"] for l in lines] == ["раз", "два"]
+        assert let_go == let_go_at, "let go once, as early as the recording waits (chunks decoded when it was let go)"
+        if let_go_at:
+            assert not mt._SLOT.held and mt._LIVE_MODEL == {}, "the slot is free and no model is kept in memory"
+            live_slot = mt.FileLock("llm.lock")
+            assert live_slot.try_take(), "the recording can take the slot now"
+            live_slot.free()
+        else:
+            assert mt._SLOT.held and mt._LIVE_MODEL, "nobody waits: the model stays loaded for the next translation"
+    finally:
+        live_want.free()
+        mt._SLOT.free()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock: the LLM slot and the live marker do nothing on Windows")
+def test_a_job_whose_model_is_loaded_already_hands_it_over_before_its_first_line(monkeypatch, tmp_path):
+    """The next file or target of a job starts with the model loaded: a live recording waiting for it gets it before
+    that translation's first line, not after it; the job then goes on with every line once."""
+    tok, calls, _ = _fake_hy(monkeypatch)
+    monkeypatch.setattr(mt, "EVENTS", True)
+    events = _Events()
+    monkeypatch.setattr(mt, "ev", events)
+    monkeypatch.setattr(mt, "_LIVE_MODEL", {("hy", mt.HY): ("handed model", tok)})    # a record --live final pass
+    assert mt._SLOT.try_take()                                                # loaded by the job's earlier file or target
+    live_want, live_slot = mt.FileLock("llm-want.lock"), mt.FileLock("llm.lock")
+    assert live_want.try_take()
+    doc = {"lines": [{"t": float(k), "lang": "ru", "conf": 1.0, "text": f"строка {k}"} for k in range(3)], "translations": {}}
+    out = []
+    job = threading.Thread(target=lambda: out.append(mt.translate(doc, "English", offline=True, checkpoint=tmp_path)))
+    job.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not live_slot.try_take():
+            assert time.monotonic() < deadline, "the job never handed the slot over"
+            time.sleep(0.02)
+        assert calls == [], "handed over before its first line"
+        assert mt._LIVE_MODEL == {}, "a model the live worker handed on is not kept beside the recording's own"
+        live_want.free()
+        time.sleep(0.3)
+        assert calls == [], "the job waits while the recording has the model"
+        assert ("Paused: the recording in progress translates live (one translation model at a time)",) in [
+            f for _, f in events.of("STAGE")]
+    finally:
+        live_want.free()
+        live_slot.free()                                                      # the recording ended
+    job.join(10)
+    assert out and out[0] == [f"<English>строка {k}" for k in range(3)]
+    assert len(calls) == 3, "every line once"
+    mt._SLOT.free()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock: the LLM slot and the live marker do nothing on Windows")
 def test_the_live_marker_is_held_although_a_job_probes_it_at_that_instant():
     """A job's live_running() holds live.lock exclusively for an instant: a recording that starts then still holds
     its marker (it waits for the probe), so the job yields to it."""

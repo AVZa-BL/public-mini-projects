@@ -815,7 +815,10 @@ the app it is the *Offline model* for anyone who has not chosen one; a choice ma
   while loaded; when a recording wants to translate live while an earlier job translates with the model, the job lets it go
   after its current line ("Paused: the recording in progress translates live (one translation model at a time)"), waits, and
   goes on from where it stopped when the recording ends; a job that finds the slot taken waits ("Waiting for the live
-  translation of the recording in progress"). A job beside a live recording also pauses after each chunk or line as long as it
+  translation of the recording in progress"). A batch of several files keeps its model loaded from one file to the next,
+  but lets it go when a recording asks for it while the next file is prepared or transcribed: before the file's audio
+  and speech model load, after its speaker separation, after every stretch of speech, and before an NLLB translation
+  (since 1.13.1); with no recording waiting it is not loaded again for each file. A job beside a live recording also pauses after each chunk or line as long as it
   took (at most 2 s), so it uses the GPU at most half the time. On a Mac with less than 12 GB (16 GB for TranslateGemma) the
   live translation uses NLLB instead and Hy-MT3 translates at the end. In a recording process MLX's buffer cache is capped at
   1 GB (`MT_MLX_CACHE_MB` changes it).
@@ -894,7 +897,7 @@ translates, or `MT_TRANSLATOR=gemma`) uses Google's TranslateGemma 12B instead o
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.13.0; the launcher, another project of the development repository, shows it with the date of the last change.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.13.1; the launcher, another project of the development repository, shows it with the date of the last change.
 Bump it when you change the tool or the app.
 
 ## Tests
