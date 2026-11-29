@@ -4828,6 +4828,138 @@ def test_a_wrong_mlx_cache_size_is_a_warning_not_a_crash(capsys):
     assert mt._cache_mb("1g") == 1024 and "MT_MLX_CACHE_MB='1g'" in capsys.readouterr().err
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="flock: the LLM slot and the live marker do nothing on Windows")
+@pytest.mark.parametrize("case", ["never_took", "took", "handed_on"])
+def test_a_live_translator_frees_the_llm_slot_only_when_it_took_it(monkeypatch, case):
+    """_SLOT is one object per process. A stop that gave up waiting for a live worker whose speech model was still
+    loading goes on to the final pass, which may take the slot for its own model; when that worker halts late, its
+    translator, which never took the slot, must not free it under the final pass's loaded model. A translator that
+    took it frees it; one that hands its loaded model on to the final pass hands the slot on with it."""
+    monkeypatch.setattr(mt, "_LIVE_MODEL", {})
+    worker = mt.LiveWorker([], targets=["English"], offline=True, hand_on=case == "handed_on")
+    tr = worker.translator
+    tr.use_llm = True                                  # TranslateGemma or Hy-MT3 (off Apple silicon this is NLLB)
+    assert mt._SLOT.try_take()                         # never_took: the final pass's model; else the translator's own
+    if case != "never_took":
+        tr.took_slot = True
+    if case == "handed_on":
+        tr.ready, tr.model, tr.tok = True, "loaded model", "tok"
+    try:
+        tr.halt()
+        tr._free_slot()                                # a late second free changes nothing either
+        other = mt.FileLock("llm.lock")
+        if case == "took":
+            assert not mt._SLOT.held and other.try_take(), "its own slot is given back"
+            other.free()
+        else:
+            assert mt._SLOT.held and not other.try_take(), "the slot stays with its holder"
+        assert not tr.took_slot
+        if case == "handed_on":
+            assert mt._LIVE_MODEL == {(mt.TRANSLATOR, mt.llm_repo()): ("loaded model", "tok")}
+    finally:
+        mt._SLOT.free()
+
+
+def _live_llm_translator(monkeypatch, loader=None, model_raises=None, hand_on=False):
+    """A live translator with TranslateGemma or Hy-MT3 whose load runs for real through _load_step, on stand-in weights
+    (llm_live_model, eval_in_slices); the prepare thread's part is done."""
+    monkeypatch.setattr(mt, "_LIVE_MODEL", {})
+    monkeypatch.setattr(mt, "TRANSLATOR", "hy")
+    tr = mt.LiveWorker([], targets=["English"], offline=True, hand_on=hand_on).translator
+    tr.use_llm = True
+    tr.prepared.set()
+    tr.llm = SimpleNamespace(path="weights", tok="tok", bytes=1)
+
+    def model(path):
+        if model_raises:
+            raise model_raises
+        return "model"
+    monkeypatch.setattr(mt, "llm_live_model", model)
+    monkeypatch.setattr(mt, "eval_in_slices", lambda m: loader if loader is not None else iter([(1, 2), (2, 2)]))
+    return tr
+
+
+def _slot_free_elsewhere():
+    other = mt.FileLock("llm.lock")
+    free = other.try_take()
+    other.free()
+    return free
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock: the LLM slot and the live marker do nothing on Windows")
+@pytest.mark.parametrize("end", ["fails_to_build", "fails_mid_slices", "halted_while_loading"])
+def test_a_live_translators_load_takes_the_slot_and_gives_it_back_when_it_ends(monkeypatch, end):
+    """The load itself (not a flag set by hand) marks the slot as the translator's: a load that fails, at once or
+    between two slices, or a stop while it loads, gives it back, never holding it for the rest of the recording."""
+    def bad_slices():
+        yield (1, 2)
+        raise MemoryError("no memory")
+    tr = _live_llm_translator(monkeypatch, loader=bad_slices() if end == "fails_mid_slices" else None,
+                              model_raises=MemoryError("no memory") if end == "fails_to_build" else None)
+    tr._load_step(0.0)
+    if end != "fails_to_build":
+        assert tr.took_slot and mt._SLOT.held, "taken by the load"
+        if end == "fails_mid_slices":
+            tr._load_step(0.1)
+            tr._load_step(0.2)
+        else:
+            tr.halt()
+    assert not tr.took_slot and not mt._SLOT.held and _slot_free_elsewhere()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock: the LLM slot and the live marker do nothing on Windows")
+def test_a_live_translator_never_takes_a_slot_this_process_holds(monkeypatch):
+    """try_take returns at once when the process holds the lock: a live translator of a process whose job holds the
+    slot waits as for another process's job, and its stop leaves the job's slot alone."""
+    tr = _live_llm_translator(monkeypatch)
+    assert mt._SLOT.try_take()                         # this process's job has its model loaded
+    try:
+        assert tr._load_step(0.0) is False and not tr.took_slot and tr.model is None and tr.state == "waiting"
+        tr.halt()
+        assert mt._SLOT.held and not _slot_free_elsewhere(), "the job's slot stays with the job"
+    finally:
+        mt._SLOT.free()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock: the LLM slot and the live marker do nothing on Windows")
+@pytest.mark.parametrize("hand_on", [True, False])
+def test_a_loaded_live_model_is_handed_on_only_when_a_final_pass_follows(monkeypatch, hand_on):
+    """record without --no-transcribe transcribes and translates in the same process: the loaded 7B goes on to that
+    final pass with the slot. With --no-transcribe (the app's recording) or follow, nothing in the process would use it:
+    it is let go at the stop, so the queued job does not wait through the drain for the slot."""
+    tr = _live_llm_translator(monkeypatch, hand_on=hand_on)
+    for k in range(4):
+        tr._load_step(0.1 * k)
+    assert tr.ready and tr.took_slot
+    tr.halt()
+    try:
+        if hand_on:
+            assert mt._SLOT.held and not _slot_free_elsewhere() and mt._LIVE_MODEL == {("hy", mt.llm_repo()): ("model", "tok")}
+        else:
+            assert not mt._SLOT.held and _slot_free_elsewhere() and mt._LIVE_MODEL == {}
+    finally:
+        mt._SLOT.free()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock: the LLM slot and the live marker do nothing on Windows")
+def test_a_handed_on_model_goes_with_the_slot_when_the_final_pass_only_needs_nllb(monkeypatch):
+    """Every line in Hy-MT3's languages was translated live, the rest is NLLB's: the final pass gives the slot back
+    for NLLB and lets the handed-on 7B go with it (it was never loaded into the cache, so only _LIVE_MODEL held it)."""
+    tr = _live_llm_translator(monkeypatch, hand_on=True)
+    for k in range(4):
+        tr._load_step(0.1 * k)
+    tr.halt()
+    assert mt._SLOT.held and mt._LIVE_MODEL
+    monkeypatch.setattr(mt, "translate_offline", lambda *a, **k: ["Hallo.", "unbekannt"])
+    monkeypatch.setattr(mt, "release_engine", lambda: None)
+    doc = {"lines": [{"t": 0, "lang": "en", "text": "Hello."}, {"t": 1, "text": "untagged"}]}
+    try:
+        mt.translate_llm_doc(doc, "German", live={0: "Hallo."})
+        assert not mt._SLOT.held and _slot_free_elsewhere() and mt._LIVE_MODEL == {}
+    finally:
+        mt._SLOT.free()
+
+
 def test_a_translation_models_load_does_not_count_toward_the_duty_cap():
     """The load's slices are the worker's time (duty_tr) but not the trailing minute's duty: the jobs that waited during
     a long load are not held back (and skipped as 'duty') by it once the model is ready."""
@@ -4963,6 +5095,8 @@ def _live_translate(monkeypatch, tmp_path, lines, targets, tok):
     monkeypatch.setattr(mt, "llm_live_parts", lambda stopped=None: SimpleNamespace(path=tmp_path, tok=tok, bytes=1))
     monkeypatch.setattr(mt, "llm_live_model", lambda path: "model")
     monkeypatch.setattr(mt, "eval_in_slices", lambda model, slice_bytes=None: iter([(1, 1)]))
+    mt._SLOT.free()          # the one-shot translation before it took the slot in this process; a real job is another
+                             # process, or ended (a live translator waits for a slot its own process holds, since 1.13.2)
     worker = mt.LiveWorker([], targets=targets, offline=True)
     worker.translator.prepare()
     worker.translate(lines)

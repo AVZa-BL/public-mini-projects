@@ -389,8 +389,9 @@ def take_llm_slot():
 
 
 def let_llm_go():
-    """The translation model let go for a live recording that waits for it: a model this process's live worker handed
-    on (_LIVE_MODEL, not loaded yet into the cache) goes as well, MLX's cache is emptied and the slot given back."""
+    """The translation model let go (for a live recording that waits for it, or to make room for NLLB): a model this
+    process's live worker handed on (_LIVE_MODEL, not loaded yet into the cache) goes as well, MLX's cache is emptied
+    and the slot given back."""
     _LIVE_MODEL.clear()
     release_llm()
 
@@ -1123,7 +1124,8 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
         live_tracks = [LiveTrack(str(wav), d, f".{k}" if sys_wav else "", wav, allowed, live.get("granularity", "auto"),
                                  speaker_name(names[k - 1], ("You", "Them")[k - 1]) if sys_wav else None, engine_name())
                        for k, (wav, _) in enumerate(tracks, 1)]
-        worker = LiveWorker(live_tracks, targets=live.get("targets") or (), offline=live.get("offline", False))
+        worker = LiveWorker(live_tracks, targets=live.get("targets") or (), offline=live.get("offline", False),
+                            hand_on=live.get("hand_on", False))
         worker.overflows = overflows
         worker.start()
     try:
@@ -2528,9 +2530,10 @@ class LiveWorker:
     batch, or a look at a request running on a helper thread). So a line is shown within CUT_EVERY_S plus one such step
     of its chunk closing, whatever the translation costs (1.13.0; before, a chunk's every line was translated into every
     target before the next chunk was decoded)."""
-    def __init__(self, tracks, targets=(), offline=False, source=None):
+    def __init__(self, tracks, targets=(), offline=False, source=None, hand_on=False):
         self.tracks = tracks
         self.targets, self.offline, self.source = list(targets), offline, source
+        self.hand_on = hand_on                         # a final pass of this process follows: a loaded 7B is handed on to it
         self.clock = time.monotonic                    # a test's virtual clock goes here
         self.stop_flag = threading.Event()
         self.engine_ready = threading.Event()          # set once the speech model is loaded (until then nothing is written)
@@ -2815,6 +2818,7 @@ class LiveTranslator:
         self.llm = None                                # the prepare thread's parts: model folder, tokenizer, bytes
         self.model = self.tok = None
         self.loader = None
+        self.took_slot = False                         # this translator took the LLM slot (only then may it free it)
         self.load_started = None
         self.next_slot_try = 0.0
         self.nllb = None                               # NLLB (translator, tokenizer) once loaded
@@ -2959,21 +2963,32 @@ class LiveTranslator:
             self.loader = None
             self.model = None
             _mlx_clear_cache()
-            _SLOT.free()
+            self._free_slot()
             _WANT.free()
             self.fail_load(e)
             return True
+
+    def _free_slot(self):
+        """The LLM slot given back, but only by the translator that took it: _SLOT is one object per process, and a
+        final pass of this process may hold it for its own model (a stop that gave up waiting for a worker whose speech
+        model was still loading, which then halts late)."""
+        if self.took_slot:
+            self.took_slot = False
+            _SLOT.free()
 
     def _load_one(self, now):
         if self.model is None:
             if now < self.next_slot_try:
                 return False
-            if not _SLOT.try_take():                   # a processing job has the model loaded: it hands it over
+            # A processing job has the model loaded: it hands it over. One of this process counts as busy too (try_take
+            # returns at once when the process holds the slot), so the slot is never taken twice nor freed for another.
+            if _SLOT.held or not _SLOT.try_take():
                 _WANT.try_take()
                 if self.state != "waiting":
                     self.set_state("waiting")
                 self.next_slot_try = now + 2.0
                 return False
+            self.took_slot = True
             _WANT.free()
             self.load_started = now
             self.set_state("loading", progress=0.0, bytes=self.llm.bytes)
@@ -3364,13 +3379,14 @@ class LiveTranslator:
             except Exception:
                 pass
             self.loader = None
-        if self.ready and self.model is not None:
+        if self.ready and self.model is not None and self.w.hand_on:
             _LIVE_MODEL[(TRANSLATOR, llm_repo())] = (self.model, self.tok)   # the slot stays held with it
+            self.took_slot = False                     # it is the final pass's now, with the model (_load_hy, _load_gemma)
         elif self.use_llm:
             if self.model is not None:
                 self.model = None
                 _mlx_clear_cache()
-            _SLOT.free()
+            self._free_slot()
         _WANT.free()
         self.model = self.tok = None
         if self.executor is not None:
@@ -5423,7 +5439,7 @@ def translate_llm_doc(doc, target, source=None, checkpoint=None, live=None):
              + (f"; {cut} line(s) ran to the token limit and may be cut short or repeat" if cut else ""))
     if not rest:
         return [done.get(i, l.get("text")) for i, l in enumerate(lines)]
-    release_llm()                                     # room for NLLB
+    let_llm_go()                                      # room for NLLB; also a model the live worker handed on and nobody used
     try:
         return translate_offline(doc, target, source, checkpoint, live=done,
                                  done_label=f"done before (by {llm_label()}, live, or already in {target})")
@@ -6307,7 +6323,7 @@ def run(a):
         device, system_device = resolve_device(a.device), resolve_device(a.system_device, "computer's-sound")   # before any download
         preflight(a.hours, 2 if a.system_device else 1, a.to if a.offline and translating else (), fetch=False)
         live = {"language": a.language, "granularity": a.granularity, "me": a.me, "them": a.them,
-                "targets": a.to, "offline": a.offline} if a.live else None
+                "targets": a.to, "offline": a.offline, "hand_on": not a.no_transcribe} if a.live else None
         rec_notes = []
         try:
             d, wav, system_wav = record(a.name, a.hours, device, system_device, live, notes=rec_notes, check=refuse)

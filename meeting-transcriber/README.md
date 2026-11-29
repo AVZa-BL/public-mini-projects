@@ -897,7 +897,7 @@ translates, or `MT_TRANSLATOR=gemma`) uses Google's TranslateGemma 12B instead o
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.13.1; the launcher, another project of the development repository, shows it with the date of the last change.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.13.2; the launcher, another project of the development repository, shows it with the date of the last change.
 Bump it when you change the tool or the app.
 
 ## Tests
