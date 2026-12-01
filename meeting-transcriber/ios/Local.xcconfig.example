@@ -1,0 +1,6 @@
+// Copy this file to Local.xcconfig (which is not committed) and fill in both lines (README.md, step 5).
+// Your team ID: the OU= field of your "Apple Development" certificate.
+DEVELOPMENT_TEAM =
+// Any reverse-DNS prefix of your own; the app's bundle id becomes <prefix>.meeting-transcriber. Keep it the same:
+// a free Apple ID allows 10 new app IDs per 7 days.
+MT_BUNDLE_PREFIX = com.example

@@ -3,6 +3,7 @@
 Records a meeting (4 hours by default, up to 8, counted in recorded audio; a notice comes 10 minutes before it stops and you can extend it) **or loads any audio file**, writes a full transcript where **every line carries its language**
 (`[ru]`, `[en]`, `[de?]` — the `?` marks a low-confidence guess), and translates it to any language on request. The transcript and each translation are saved as separate text files.
 Use the **Mac app**, a terminal, or a Claude Code session in this folder (the instructions it follows are in `CLAUDE.md`, which is kept only in the development repository).
+For meetings in a room there are also an **iPhone app** and an **Android app** (since 1.14.0, see [Phones](#phones-iphone-and-android)).
 
 ```text
 [00:00:04] [en] Let's start with the budget.
@@ -98,7 +99,7 @@ would be ended by the Ctrl+C that stops the recording, and `mt.py` would then fa
 `tail -f events.log | grep --line-buffered -E '^@@(STAT|LINE)'`.
 
 The app is a front end for `mt.py` (bundled inside it), so it produces exactly the files described under *Use*.
-The same `VERSION` file versions the app, the command-line tool and the launcher entry. Bump it when you change either.
+The same `VERSION` file versions the app, the command-line tool, the phone apps and the launcher entry. Bump it when you change the app or the tool.
 
 ## Setup (command line)
 
@@ -208,6 +209,46 @@ Other differences on Windows:
 - **Saving:** a file that Defender, the indexer or a sync client holds open for a moment is replaced on the next try (5 tries
   in 0.75 s); a lasting refusal, and a refused file or folder in the output folder (Documents is protected), names
   *Controlled folder access* (Windows Security › Virus & threat protection › Ransomware protection).
+
+## Phones (iPhone and Android)
+
+Since 1.14.0 an iPhone app and an Android app record a meeting in the room with the phone's microphone and transcribe
+it on the phone. The recordings and transcripts leave the phone only when you share them, and on the iPhone in its
+iCloud Backup, which includes the meetings when iCloud Backup is on ([ios/README.md](ios/README.md#backup)); the
+Android app keeps its data out of cloud backups and device transfers. Both apps download speech models (Android has the Tiny model built in), and on Android
+Google's ML Kit (the translator) sends Google usage data such as the phone model, the languages and the size of the
+text translated ([android/README.md](android/README.md)). Each app is built from this folder: [ios/README.md](ios/README.md)
+and [android/README.md](android/README.md) have the install steps.
+
+What they do (version 1):
+- **Record** from the phone's microphone without noise suppression, echo cancellation or gain control: 4 hours by
+  default, up to 8, with the screen off. A call that interrupts the recording pauses it, with a note in the transcript.
+- **Transcribe on the phone**, after the recording (the default) or live while it runs when the phone is fast enough.
+  Every line carries its language, in the same format as `mt.py`: [shared/FORMAT.md](shared/FORMAT.md). The language is
+  recognised per stretch of speech among Whisper's ~100, unless you choose the languages spoken. Whisper's made-up lines
+  (subtitle credits, outros on silence) are left out by the same rules as `mt.py`'s.
+- **A speed check on first use** times a 30 s clip (English, German and Russian) with each candidate model and chooses the
+  largest one the phone runs fast enough: on the iPhone WhisperKit's Core ML models up to the compressed large-v3-turbo
+  (627 MB), on Android whisper.cpp from tiny (bundled) up to large-v3-turbo (574 MB). Settings has *Measure again* and a
+  manual choice.
+- **Translate offline** with the phone's own translator: Apple Translation on the iPhone, ML Kit on Android. They know
+  fewer languages than Whisper; lines in a language they lack keep their text, with a note.
+- **Share** the transcript and translations, the audio, or a folder for the Mac app, which lists it as a recording to
+  transcribe again on the Mac.
+
+Limits:
+- **No phone calls.** Neither iOS nor Android lets an app record the other side of a phone call. The phone apps are for
+  meetings in a room (or a call played on a speaker in that room); for online calls use the Mac app.
+- **The iPhone app is installed from Xcode on a Mac.** With a free Apple ID it stops opening after 7 days and has to be
+  installed again from Xcode (the steps are in [ios/README.md](ios/README.md)); a paid Apple Developer account gives
+  about a year per install.
+- **Not tested on a real phone yet.** At 1.14.0 the iPhone app is tested by its CI on Linux (its shared logic) and on an
+  iOS simulator; the Android app by its CI (JVM tests, lint, the APK) and once on an x86_64 emulator (the made-up line
+  filter through Android's ICU and the Tiny model on the speed-check clip: 4 tests of 4 passed). Recording with the screen off, interruptions, speed,
+  finishing in the background and translation are checked only on a phone ([ios/README.md](ios/README.md) lists the
+  steps).
+- No speaker labels (`--speakers`) and no Claude translation on the phones. The iPhone app finds speech with a simpler,
+  energy-based detector than `mt.py`'s.
 
 ## Use
 
@@ -897,8 +938,9 @@ translates, or `MT_TRANSLATOR=gemma`) uses Google's TranslateGemma 12B instead o
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.13.2; the launcher, another project of the development repository, shows it with the date of the last change.
-Bump it when you change the tool or the app.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.14.0; the launcher, another project of the development repository, shows it with the date of the last change.
+Bump it when you change the tool or the app. 1.14.0 adds the iPhone and Android apps; the phones show the same version, and a
+change to a phone app alone keeps it (its build number tells the builds apart).
 
 ## Tests
 
@@ -911,4 +953,5 @@ pip install pytest numpy && python3 -m pytest tests                    # mt.py (
 # tests/test_windows.py covers the Windows parts (faked where needed) and runs for real on the Windows CI job, where the
 # tests that send POSIX signals skip; on Windows run them with $env:PYTHONUTF8 = "1"
 swiftc -module-name CoreTests app/Sources/Core/*.swift app/Tests/CoreTests/main.swift -o /tmp/mt-core-tests && /tmp/mt-core-tests   # the app's logic
+python3 -I tools/export_shared.py && python3 -m pytest tests/test_export_shared.py   # the phone apps' shared files (shared/), made from mt.py
 ```

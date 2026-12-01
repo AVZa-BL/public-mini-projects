@@ -1004,6 +1004,34 @@ def test_a_credit_run_into_an_outro_is_a_credit(text, context):
         "Мы решили, что продолжение следует завтра."
 
 
+# Where the phones' regex engines differ from Python's re (tools/export_shared.py exports these texts as vectors): a
+# combining mark (the tanween U+064B) or a joiner (U+200D) is \W in Python and a word character in ICU and Java, and
+# ICU's case-insensitive matching folds ß and ẞ to "ss", Python's re.I does not. The answers are what mt.py gives.
+@pytest.mark.parametrize("text", ["شكراً على المشاهدة", "شكراً للمشاهدة", "Thanks for watching\u200d!"])
+def test_a_videos_outro_with_a_combining_mark_or_a_joiner_is_made_up_in_a_recording(text):
+    assert mt._made_up_kind(text) == "media"
+    assert mt.made_up(_said(text, 0, 1.4), alone=False, audio_end=1.5, context="recording") == "a video's outro or channel plug"
+
+
+@pytest.mark.parametrize("text", ["Subtitles by the Amara.org community\u200d"])
+def test_a_subtitle_credit_with_a_joiner_is_a_credit(text):
+    assert mt._made_up_kind(text) == "always"
+    assert mt.made_up(_said(text), alone=False, context="recording") == "a subtitle credit"
+
+
+@pytest.mark.parametrize("text", ["شكرًا على المشاهدة", "Vielen Dank fürs Zuschauen. Tschüß!", "Danke fürs Zuschauen, tschüß.", "Tschüß!",
+                                  "TSCHÜẞ!", "Laßt mir einen Daumen da!", "Wenn ja, dann laßt mir einen Daumen da und abonniert meinen Kanal."])
+def test_a_line_with_sharp_s_or_a_mark_python_reads_as_no_made_up_phrase_is_kept(text):
+    assert mt._made_up_kind(text) is None
+    assert mt.made_up(_said(text, 0, 1.4), alone=False, audio_end=1.5, context="recording") is None
+
+
+@pytest.mark.parametrize("text", ["Tschüss!", "TSCHÜSS!"])
+def test_a_goodbye_spelt_with_ss_is_a_short_made_up_phrase_kept_without_a_sign(text):
+    assert mt._made_up_kind(text) == "short"
+    assert mt.made_up(_said(text, 0, 1.4), alone=False, audio_end=1.5, context="recording") is None
+
+
 def _replay_screen_cases(context):
     """The harvested lines (tests/data/screen_cases.jsonl: 440 lines that large-v3-turbo int8 gave through mt.py's own
     live and batch paths on 35 synthetic cases of noise, wordless voice and real speech) screened again as decode_chunk

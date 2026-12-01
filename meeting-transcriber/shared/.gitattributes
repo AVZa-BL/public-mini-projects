@@ -1,0 +1,6 @@
+# The phone apps and the shared-files check compare these files byte for byte: LF line ends in every checkout.
+*.json text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.sh text eol=lf
+*.wav binary

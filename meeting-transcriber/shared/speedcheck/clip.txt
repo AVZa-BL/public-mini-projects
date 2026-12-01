@@ -1,0 +1,15 @@
+# The phone apps' speed-check clip: clip.wav, 30 s, 16 kHz, mono, 16-bit PCM, made by make_clip.sh
+# (espeak-ng 1.51, ffmpeg 6.1.1-3ubuntu5). Do not edit: run make_clip.sh again.
+# Three stretches of 9 s (English, German, Russian), each followed by 1 s of silence; synthetic speech, for timing only.
+# start_s is where the sentence's synthesized audio begins (espeak-ng's own short silence before the voice included).
+# start_s	lang	voice	text
+0.00	en	en-us	Good morning, everyone.
+1.99	en	en-us	Let us start with the budget for the next quarter.
+5.15	en	en-us	Then we look at the plan for the new office.
+10.00	de	de	Danke, das passt gut so.
+12.12	de	de	Wir sprechen morgen noch einmal über die Termine.
+15.09	de	de	Die Kosten schicke ich euch heute Abend.
+20.00	ru	ru	Хорошо, я подготовил все цифры.
+22.63	ru	ru	Давайте обсудим сроки на следующей неделе.
+25.45	ru	ru	Отчёт я пришлю вам завтра утром.
+# sha256 of clip.wav: de27a19ed4c1599c09b958a9260737a88d3331d6036f14fd287929a6719f975c

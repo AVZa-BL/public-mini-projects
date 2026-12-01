@@ -1,0 +1,10 @@
+local.properties
+.gradle/
+.kotlin/
+build/
+.cxx/
+third_party/
+*.jks
+*.keystore
+*.p12
+keystore.properties

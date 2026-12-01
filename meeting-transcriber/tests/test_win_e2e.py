@@ -174,9 +174,17 @@ def test_a_powershell_literal():
 
 
 def test_the_clock_of_a_step():
+    # (t + 100) - t can be 100 plus one rounding step when both reads of the clock give the same tick, as Windows'
+    # monotonic clock often does (it ticks about every 15.6 ms): CI saw 100.00000000000006.
     clock = e2e.Clock(100)
-    assert 99 < clock.left() <= 100 and clock.left(30) == 30
+    assert 99 < clock.left() <= 100 + 1e-9 and clock.left(30) == 30
     assert e2e.Clock(0).left() == 1.0                                 # a child always gets a second
+
+
+def test_the_clock_of_a_step_when_the_clock_has_not_moved(monkeypatch):
+    monkeypatch.setattr(e2e.time, "monotonic", lambda: 255.9401)    # (255.9401 + 100) - 255.9401 > 100 in floats
+    clock = e2e.Clock(100)
+    assert clock.left() == pytest.approx(100) and clock.left(30) == 30
 
 
 def test_the_workflow_gives_each_step_more_time_than_its_budget():

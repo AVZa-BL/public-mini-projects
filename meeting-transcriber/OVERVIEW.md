@@ -4,8 +4,8 @@ A tool that turns speech into text, in many languages at once, and translates th
 
 - **In:** a recording made by the tool (microphone, optionally also the sound the computer plays, for online calls) **or any audio or video file** that ffmpeg can read.
 - **Out:** a plain-text **transcript** in which **every line carries its language**, and, if asked, one **translation file per language**.
-- **Where it runs:** a native **Mac app** (macOS 13 or newer), a **command-line tool** (`mt.py`; macOS, Linux and, since 1.11.0, Windows 10/11 x64 from PowerShell; see *Requirements*), or a **Claude Code session** in this folder.
-- **Where the speech is processed:** on your own computer. Only translation with Claude sends text (not audio) over the internet; offline translation sends nothing.
+- **Where it runs:** a native **Mac app** (macOS 13 or newer), a **command-line tool** (`mt.py`; macOS, Linux and, since 1.11.0, Windows 10/11 x64 from PowerShell; see *Requirements*), or a **Claude Code session** in this folder; since 1.14.0 also an **iPhone app** (iOS 26 or newer) and an **Android app** (Android 10 or newer) for meetings in a room, each built from this folder (**not tested on a real phone yet**).
+- **Where the speech is processed:** on your own computer, or on the phone. Only translation with Claude sends text (not audio) over the internet; offline translation sends nothing.
 
 ```text
 [00:00:04] [en] <You> Let's start with the budget.
@@ -29,6 +29,7 @@ This page describes **what the project does and what it does not do**. Command d
 | **Output** | `<name>.transcript.txt`, `<name>.<Language>.txt` per translation, and the recording (`<name>.wav`, or `<name>.mic.wav` + `<name>.system.wav` for a call) |
 | **Longest recording** | 4 hours by default, up to 8, counted in recorded audio (not wall-clock) |
 | **Languages spoken** | automatic per stretch of speech among ~100, or restricted to a list you give |
+| **Phones** (since 1.14.0) | iPhone: Whisper through WhisperKit (Core ML), up to the compressed large-v3-turbo; Android: whisper.cpp, tiny to large-v3-turbo. A speed check chooses the model; offline translation with Apple Translation or ML Kit; the same transcript format. No call recording, no speaker labels. **Tested** only by their CI (iPhone: shared logic on Linux, the app on an iOS simulator; Android: unit tests, lint, the APK build, and once its emulator tests, 4 of 4 passed), **not tested** on a real phone |
 
 ## 2. Three ways to use it
 
@@ -37,6 +38,12 @@ This page describes **what the project does and what it does not do**. Command d
 3. **A Claude Code session** opened in this folder: it follows the project's instructions file and runs the same `mt.py` for you. Recording needs a microphone, so it works only when Claude Code runs on your own machine; transcribing files works anywhere.
 
 The Mac app is a window around the same `mt.py` (bundled inside it), so both produce the same files.
+
+Since 1.14.0 the **phone apps** are a fourth way, for meetings in a room: they record with the phone's microphone and
+transcribe on the phone, in the same transcript format; a meeting can be shared to the Mac app to be transcribed again
+there. They port `mt.py`'s rules (language choice, chunking, the made-up line filter) and are tested against test
+vectors that `mt.py` itself produces ([shared/FORMAT.md](shared/FORMAT.md)). Install steps:
+[ios/README.md](ios/README.md), [android/README.md](android/README.md).
 
 ## 3. Features
 
@@ -207,13 +214,22 @@ The language is decided **once per chunk of speech**, so how speech is cut decid
 - **Output is plain text**: no subtitle formats (a search of `mt.py` found no SRT or VTT writer), no summaries, no action items, no cloud storage, no live captions for other people. The project deliberately does one job.
 - **The macOS parts have limited verification.** The Linux continuous-integration job runs the Python tests and the Swift core-logic tests; the macOS build and smoke test run on a macOS runner. The recording, permission and audio-device behaviour on real Macs rests on the project's own measurements on one machine.
 - **Time and speed depend on hardware**; the figures above come from one 4-core CPU.
+- **The phone apps are new (1.14.0) and not tested on a real phone.** Recording with the screen off, interruptions by a
+  call, the speed check's figures, finishing a transcription in the background and translation are checked only on a
+  phone; the project's tests cover their logic (in CI) and the apps' builds. A phone **cannot record the other side of a
+  phone call** (iOS and Android do not allow it). The iPhone app is installed from Xcode; with a free Apple ID it must be
+  installed again every 7 days. The phones have no speaker labels and no Claude translation, their translators know fewer
+  languages than Whisper, and the iPhone app finds speech with a simpler, energy-based detector than `mt.py`'s.
 
 ## 8. Licences and attributions
 
 - Speech model: OpenAI Whisper weights as published for `large-v3-turbo`, run through faster-whisper (SYSTRAN) or mlx-whisper. Diarization: sherpa-onnx with pyannote segmentation 3.0 and 3D-Speaker ERes2Net embeddings. Offline translation: NLLB-200 (Meta, CC-BY-NC 4.0) converted for CTranslate2 by OpenNMT; Hy-MT3 7B (Tencent, Apache-2.0; the 4-bit MLX copy by NetProjects); TranslateGemma (Google; Gemma Terms of Use). The ffmpeg binaries fetched by `static-ffmpeg` are GPL builds of [FFmpeg](https://ffmpeg.org).
+- Phones: WhisperKit (argmax-oss-swift, MIT) with the Core ML Whisper models of argmaxinc/whisperkit-coreml (MIT) and Apple's Translation framework on the iPhone; whisper.cpp and ggml (MIT) with the ggerganov/whisper.cpp models (MIT), Silero VAD 6.2.0 from ggml-org/whisper-vad (MIT), and ML Kit translation (Google's ML Kit terms) on Android.
 - Each component keeps its own licence; check them before commercial use. **This repository's own licence is not yet stated**: until a LICENSE file is added, the default copyright rules apply.
 
 ## 9. Where to look next
 
 - [README.md](README.md): every command, option and behaviour in detail, including the measurements.
+- [ios/README.md](ios/README.md) and [android/README.md](android/README.md): the phone apps and how to install them;
+  [shared/FORMAT.md](shared/FORMAT.md): what they write.
 - `tests/test_mt.py` and `app/Tests/CoreTests/main.swift`: the Python and Swift test suites.

@@ -1,0 +1,11 @@
+// Build settings of every configuration (project.yml's configFiles). The later lines win.
+MT_BUNDLE_PREFIX = org.example
+DEVELOPMENT_TEAM =
+MARKETING_VERSION = 0.0.0
+CURRENT_PROJECT_VERSION = 0
+
+// The product version, from ../VERSION: written by `xcodegen generate` (preGenCommand), not committed.
+#include? "Version.xcconfig"
+
+// This Mac's signing team and bundle id prefix: Local.xcconfig, copied from Local.xcconfig.example, not committed.
+#include? "Local.xcconfig"

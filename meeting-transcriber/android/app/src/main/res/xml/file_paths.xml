@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the share sheet may hand out: the export folder (transcripts, translations, the audio) and the scratch
+     folder of the zip for the Mac and the smaller audio copy. -->
+<paths>
+    <files-path name="export" path="export/" />
+    <cache-path name="share" path="share/" />
+</paths>
