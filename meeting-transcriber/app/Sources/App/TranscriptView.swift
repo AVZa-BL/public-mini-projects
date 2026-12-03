@@ -150,7 +150,9 @@ struct TranslationCell: View {
                 }
             } else if line.trSkipped.contains(language) {
                 Text("at the end").italic().foregroundStyle(.secondary)
-                    .help("Not translated live (the live translation was behind, or the recording stopped first): the final pass translates this line.")
+                    .help(Runner.businessUse
+                          ? "Not translated live (the live translation was behind, the recording stopped first, or the offline model lacks this line's language): the final pass translates this line, or keeps it in the original when its model lacks the language (NLLB-200 is not used in business use)."
+                          : "Not translated live (the live translation was behind, or the recording stopped first): the final pass translates this line.")
             } else {
                 Text("…").foregroundStyle(.secondary)
                     .accessibilityLabel("translation still to come")

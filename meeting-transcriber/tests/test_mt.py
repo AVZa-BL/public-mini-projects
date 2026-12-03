@@ -439,6 +439,16 @@ def test_every_language_the_app_offers_is_one_mt_py_accepts():
     assert all(mt.nllb_code(name) is None for name in ("Breton", "Hawaiian", "Latin")), "the three left out of the targets"
 
 
+def test_the_apps_business_use_language_sets_are_mt_pys():
+    """In business use the app blocks a target its offline model lacks (mt.py refuses it, exit 2) by a hand copy of
+    mt.py's tables in BusinessUse.swift: hyLacks (no hy_code) and gemmaTargets (a gemma_code). They must stay equal."""
+    swift = (Path(__file__).parent.parent / "app" / "Sources" / "Core" / "BusinessUse.swift").read_text(encoding="utf-8")
+    quoted = lambda pattern: set(re.findall(r'"([^"]+)"', re.search(pattern, swift, re.S).group(1)))
+    targets = _app_languages("targetAll")
+    assert quoted(r"static let hyLacks: Set<String> = \[(.*?)\]") == {n for n in targets if not mt.hy_code(n)}
+    assert quoted(r"static let gemmaTargets: Set<String> = \[(.*?)\]") == {n for n in targets if mt.gemma_code(n)}
+
+
 def test_whisper_names_and_translation_aliases_agree_where_they_overlap():
     for nllb, names in mt.NLLB_LANGS.items():
         for alias in names.split("|"):

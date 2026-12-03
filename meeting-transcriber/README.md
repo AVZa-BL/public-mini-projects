@@ -18,7 +18,7 @@ For meetings in a room there are also an **iPhone app** and an **Android app** (
 | Speech → text, language per ~30 s speech chunk | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (Whisper `large-v3-turbo`, ~99 languages) on the CPU; on Apple silicon [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) on the GPU (`MT_ENGINE=auto`, the default, picks it when installed) | locally, offline after the first model download |
 | Who spoke (`--speakers`) | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaker diarization: pyannote segmentation 3.0 + 3D-Speaker ERes2Net embeddings (47 MB, fetched at setup); optionally [pyannote.audio](https://github.com/pyannote/pyannote-audio) | locally |
 | Translation (default) | Claude API | needs `ANTHROPIC_API_KEY` and internet |
-| Translation (`--offline`) | NLLB-200 (Meta) on CTranslate2; on Apple silicon also Hy-MT3 7B (Tencent) or TranslateGemma 12B (Google) through mlx-lm | locally; downloads the model once (1.4 GB, 4.2 GB or 7 GB), then no internet and no key |
+| Translation (`--offline`) | NLLB-200 (Meta) on CTranslate2; on Apple silicon also Hy-MT3 7B (Tencent) or TranslateGemma 12B (Google) through mlx-lm. NLLB-200's licence is non-commercial: for business use see [Licence and business use](#licence-and-business-use) | locally; downloads the model once (1.4 GB, 4.2 GB or 7 GB), then no internet and no key |
 
 Claude itself does not take audio input, so a speech model does the transcription; translation is Claude's, or the local model's when you choose offline.
 
@@ -53,7 +53,9 @@ the Whisper model and, when the Mac has no ffmpeg, ffmpeg and ffprobe (about 2 G
 for this). Nothing else has to be installed: no Python, no Homebrew, no Command Line Tools. The ffmpeg binaries come from the
 `static-ffmpeg` package (GPL builds of [FFmpeg](https://ffmpeg.org)); a Homebrew ffmpeg is used when present. For translation with Claude press **Set Key…** and paste your API key (kept in the Keychain; if macOS refuses it, the window says so and keeps it in a file only you can read, `~/Library/Application Support/Meeting Transcriber/api-key`), or keep **Translate offline on this Mac** ticked (the default: nothing leaves the Mac; untick it to translate with Claude)
 (no key; see *Offline translation* below). On Apple silicon the offline model is Hy-MT3 7B unless you chose another (*Offline
-model*); on an Intel Mac it is NLLB.
+model*); on an Intel Mac it is NLLB. For work done for a business, tick **Business use**: NLLB-200, whose licence is
+non-commercial, is then never downloaded or run (on an Intel Mac, untick *Translate offline* to translate with Claude); see
+[Licence and business use](#licence-and-business-use).
 **Output folder.** Every meeting's files go to the folder chosen under *Output folder* (default `~/Documents/Meeting Transcriber`),
 into a subfolder named after the hour the meeting began, `yy-mm-dd hh` (`26-11-22 14`): the transcript (`<name>.transcript.txt`),
 one file per translation (`<name>.<Language>.txt`) and the recording itself (`<name>.wav`, or a call's `<name>.mic.wav` and
@@ -280,6 +282,10 @@ call.English.txt        [00:00:12] [ru] Good afternoon, colleagues! ...     (tag
   track and says so; pick another with `--track N` (0 = first). A video without sound is reported as an error.
 - A batch goes on after a bad file (an unreadable file is reported, the exit code is 1 at the end).
 - `--to` without `ANTHROPIC_API_KEY` (and without `--offline`) stops at once, before the long transcription starts.
+- `--business` (or `MT_BUSINESS=1` in the environment) is business use: NLLB-200, whose licence is non-commercial, is never
+  downloaded or run, and an offline translation by NLLB (the command line's default offline translator) stops before
+  anything starts. See
+  [Licence and business use](#licence-and-business-use).
 - Existing result files with the same name are overwritten (`a.mp3` and `a.wav` in one folder share `a.transcript.txt`; use `--out` or rename).
   In the output folder's hour subfolders (`MT_OUT`, the app) only a rerun of the same input replaces its files (a hidden
   `.meeting-transcriber.json` there records which input each name belongs to); another meeting's files of the same name are kept
@@ -801,7 +807,8 @@ language it is tagged with, so mixed-language transcripts work; lines already in
   (`~/.cache/huggingface/hub`, about 3 GB with the speech model and NLLB; Hy-MT3 adds 4.2 GB, TranslateGemma 7 GB) — delete that folder to free the space; the engine downloads again when needed.
   On Apple silicon the app uses [Hy-MT3 7B](#hy-mt3-7b---translator-hy-the-apps-default-on-apple-silicon) unless you pick
   another model, and [TranslateGemma 12B](#translategemma-12b---translator-gemma) can be chosen; both leave the lines of a
-  language they lack to NLLB. The command line uses NLLB unless `--translator` says otherwise.
+  language they lack to NLLB (in business use those lines stay untranslated, with a note). The command line uses NLLB unless
+  `--translator` says otherwise.
 - **Languages:** about 90 common ones by English name or two-letter code (`English`, `ru`, `Brazilian Portuguese`, `Cantonese`, ...),
   or any NLLB code such as `ces_Latn`. An unknown name stops the run before anything starts and says so.
 - **Quality:** below Claude's. NLLB works on single sentences, so each line is split into sentences first; it can still be literal
@@ -811,7 +818,9 @@ language it is tagged with, so mixed-language transcripts work; lines already in
   language** (measured on Linux x86; not measured on a Mac).
 - **Licence and fitness:** the NLLB weights are CC-BY-NC 4.0, **non-commercial**, and Meta calls NLLB-200 a research model, not
   meant for document translation or certified translations. Fine for your own notes; use Claude translation (or another model)
-  for commercial or legally binding work. Sentences over 200 tokens are cut at clause punctuation before translation, and a
+  for commercial or legally binding work, and turn on business use (the app's *Business use* tick, `MT_BUSINESS=1` or
+  `--business`), which keeps NLLB-200 from being downloaded or run: see [Licence and business use](#licence-and-business-use).
+  Sentences over 200 tokens are cut at clause punctuation before translation, and a
   translation that comes back much shorter than its sentence is counted in the result ("may be incomplete").
 - `translate` of plain text without `[time] [lang]` tags needs `--from LANGUAGE` with `--offline`.
 
@@ -823,7 +832,9 @@ the app it is the *Offline model* for anyone who has not chosen one; a choice ma
 
 - **Languages:** 102 (the model card); in `mt.py` 89 of Whisper's languages plus Traditional Chinese. Breton, Bosnian, Faroese,
   Hausa, Hawaiian, Latin, Lingala, Maori, Occitan, Shona and Yoruba go to NLLB, which is fetched too, and the note at the end
-  says how many lines did; so does a target outside them (in the app 92 of the 101 offline targets are Hy-MT3's). Kazakh and
+  says how many lines did; so does a target outside them (in the app 92 of the 101 offline targets are Hy-MT3's). In business
+  use NLLB takes none of them: such lines stay in the original with a note, and a target outside Hy-MT3's languages stops the
+  run before it starts. Kazakh and
   Mongolian are sent as the Cyrillic varieties (the card's plain Kazakh and Mongolian are other scripts). Both Portuguese targets
   are written as Portuguese.
 - **Quality, honestly:** every figure so far is Tencent's own, scored by AI judges (report
@@ -861,12 +872,14 @@ the app it is the *Offline model* for anyone who has not chosen one; a choice ma
   and speech model load, after its speaker separation, after every stretch of speech, and before an NLLB translation
   (since 1.13.1); with no recording waiting it is not loaded again for each file. A job beside a live recording also pauses after each chunk or line as long as it
   took (at most 2 s), so it uses the GPU at most half the time. On a Mac with less than 12 GB (16 GB for TranslateGemma) the
-  live translation uses NLLB instead and Hy-MT3 translates at the end. In a recording process MLX's buffer cache is capped at
-  1 GB (`MT_MLX_CACHE_MB` changes it).
+  live translation uses NLLB instead and Hy-MT3 translates at the end (in business use there is then no live translation, and
+  Hy-MT3 translates at the end). In a recording process MLX's buffer cache is capped at 1 GB (`MT_MLX_CACHE_MB` changes it).
 - **Licence:** Apache-2.0; Tencent's LICENSE.txt: "does not impose any additional restrictions beyond those specified in the
-  license". Commercial use is allowed (NLLB's licence does not allow it).
+  license" (the same file at the pinned commit and in NetProjects' copy; no territory clause, see [THIRD-PARTY.md](THIRD-PARTY.md)).
+  Commercial use is allowed (NLLB's licence does not allow it).
 - **Downloads, setup, live use:** as TranslateGemma's (below): fetched before a job, beside a recording without waiting, the same
-  `requirements-mlx.txt` (no other package), NLLB with a note on an Intel Mac or without `mlx-lm`. **How it is called:** the
+  `requirements-mlx.txt` (no other package), NLLB with a note on an Intel Mac or without `mlx-lm` (in business use the run
+  stops before it starts instead). **How it is called:** the
   card's plain prompt ("Translate the following text into English. Note that you should only output the translated result
   without any additional explanation:" and the text), one line per request, no system prompt; its end token `<|eos|>` is
   added as a stop token.
@@ -883,7 +896,8 @@ translates, or `MT_TRANSLATOR=gemma`) uses Google's TranslateGemma 12B instead o
 - **Languages:** the 51 it was evaluated on (WMT24++: English and ar bg bn ca cs da de el es et fa fi fil fr gu he hi hr hu id
   is it ja kn ko lt lv ml mr nl no pa pl pt ro ru sk sl sr sv sw ta te th tr uk ur vi zh zu; `Brazilian Portuguese`, `European
   Portuguese` and `Traditional Chinese` are their own targets). A line in any other language, or a target outside the 51,
-  goes to NLLB, and the note at the end says how many lines did. A text longer than 1,500 characters is sent in pieces of whole
+  goes to NLLB, and the note at the end says how many lines did (in business use such lines stay in the original with a note,
+  and a target outside the 51 stops the run before it starts). A text longer than 1,500 characters is sent in pieces of whole
   sentences (the model takes 2K tokens of input).
 - **Cost:** a 7 GB download the first time, about 7 GB of memory, 8.5 GB beside
   the speech model while a recording is translated live: 16 GB of memory or more is advised, and the run says so on a smaller
@@ -891,14 +905,16 @@ translates, or `MT_TRANSLATOR=gemma`) uses Google's TranslateGemma 12B instead o
   speech (estimated from the per-line time, not measured); with live translation on, those lines are done during the
   meeting and only the tail is left.
 - **Downloads:** a transcription or translation job fetches TranslateGemma (when a target is one of its languages) and NLLB
-  (for the lines in a language TranslateGemma lacks, which Whisper can tag in any meeting) before it starts. A recording,
+  (for the lines in a language TranslateGemma lacks, which Whisper can tag in any meeting; never in business use) before it
+  starts. A recording,
   and the follower beside a call, never wait for a download: the live worker fetches the models beside the work, and live
   translation starts once they are here (the lines before that are translated at the end). If NLLB cannot be had (no
   network), TranslateGemma's lines are still translated; the others stay in the original, the note says how many, and
   the translation is not kept as finished, so the next run tries again.
 - **Setup:** the app's Apple-GPU setup step installs `mlx-lm` 0.29.1 with `transformers` 4.57.6 (`requirements-mlx.txt`), the
   combination the measurement ran with; on the command line `pip install -r requirements-mlx.txt`. Without them, or on an Intel
-  Mac, NLLB translates instead and a note says why (a recording is never refused over the translation model). The model is `mlx-community/translategemma-12b-it-4bit`
+  Mac, NLLB translates instead and a note says why (a recording is never refused over the translation model). In business use
+  NLLB does not step in: the command stops before it starts, naming what is missing. The model is `mlx-community/translategemma-12b-it-4bit`
   (`MT_GEMMA_MODEL` names another MLX copy, the 4B or the 27B); the download needs no Hugging Face login.
 - **How it is called:** the model's chat template takes one message whose content is a list of one item with `type`,
   `source_lang_code`, `target_lang_code` and `text` (a plain prompt is refused); the answer ends with `<end_of_turn>`, which its
@@ -907,8 +923,9 @@ translates, or `MT_TRANSLATOR=gemma`) uses Google's TranslateGemma 12B instead o
   thread that made it; the live translation runs on another thread than the final pass, so `mt.py` gives `mlx-lm` a stream
   of the thread that generates (reproduced and checked with a small model on MLX 0.29.3, 0.31.2, 0.32.0 and 0.32.4 on a CPU;
   `mlx-lm` 0.31.3 made the same change upstream). The model itself is loaded on the live worker's thread, between two chunks.
-- **Licence:** the Gemma Terms of Use, which allow commercial use (NLLB's do not). A translation made by one model is reused at
-  the end only by the same model: switching models translates again.
+- **Licence:** the Gemma Terms of Use, which have no non-commercial clause (NLLB's licence is non-commercial); their use
+  restrictions are Google's Gemma Prohibited Use Policy ([THIRD-PARTY.md](THIRD-PARTY.md)). A translation made by one model is
+  reused at the end only by the same model: switching models translates again.
 
 ## Limits (honest)
 
@@ -936,11 +953,71 @@ translates, or `MT_TRANSLATOR=gemma`) uses Google's TranslateGemma 12B instead o
 - **GPU busy** in the telemetry is an IORegistry counter that Apple does not document; take it as a hint.
 - Recording people requires their consent in many jurisdictions.
 
+## Licence and business use
+
+The project's own code is licensed under the MIT licence, `Copyright (c) 2026 AVZa-BL` ([LICENSE](LICENSE)). The parts it
+bundles, downloads or calls keep their own licences: [THIRD-PARTY.md](THIRD-PARTY.md) lists the direct ones with their
+licence and the source it was read from (packages those pull in are named as not enumerated, with a command to list them).
+The Gradle Wrapper in `android/` is third-party code under Apache-2.0.
+
+**NLLB-200**, the command line's offline translator, the Mac app's default offline model on an Intel Mac and the fallback of
+Hy-MT3 and TranslateGemma, is licensed under **CC-BY-NC 4.0, non-commercial**. For work done for a business, turn on
+**business use**:
+
+- in the Mac app, tick **Business use** (the app then starts every `mt.py` process with `MT_BUSINESS=1`; see the app's part
+  below);
+- on the command line, `export MT_BUSINESS=1`, or add `--business` to `transcribe`, `translate`, `record`, `show`, `call`,
+  `follow` or `prepare`.
+
+While it is on, NLLB-200 is never downloaded, loaded or run:
+
+- An offline translation by NLLB (`--offline` with `MT_TRANSLATOR` unset or `nllb`, or `--translator nllb`) stops before
+  anything starts (before a recording, before any audio is decoded), with exit code 2 and this message:
+
+  ```text
+  error: NLLB-200 is not used in business use (MT_BUSINESS=1 or --business): its licence, CC-BY-NC 4.0, is non-commercial. Translate with Claude (leave out --offline) or, on Apple silicon, with --translator hy or --translator gemma.
+  ```
+
+- With Hy-MT3 or TranslateGemma, a line in a language the model lacks stays in its original language in the translation
+  file, and a note (on the terminal, or with the app's result) says how many lines, which languages and why. A target
+  language the model cannot produce stops the run before it starts (exit code 2); a name no offline translator knows
+  (Latin, a typo) stops with exit code 1, as in personal use.
+- When Hy-MT3 or TranslateGemma cannot run, NLLB does not step in. If the cause is known before the work starts (not Apple
+  silicon, `mlx-lm` not installed), the run stops with exit code 2 and says what is missing. If it shows
+  only later (the model fails to load, too little memory during a live recording), the translation is left to the final pass,
+  or left out with a note or an error.
+- Live translation (`record --live --to`, `follow --to`) never queues work for NLLB, and `prepare` and the app's setup never
+  fetch it (they do not in personal use either: NLLB is fetched at its first use).
+- Translation with Claude (without `--offline`) and transcription are unaffected.
+- In business use the Mac app never starts a job that `mt.py` would refuse for it:
+  - with **Business use** ticked, the *Offline model* menu offers Hy-MT3 and TranslateGemma only, and an earlier choice of
+    NLLB-200 is used as Hy-MT3;
+  - on an Intel Mac, before the setup, or when the setup's Apple-GPU step failed, nothing translates offline. A recording is
+    then transcribed without a translation when you stop it (the window says so before you start, and the result again).
+    Files, an unfinished recording's *Transcribe* or *Continue*, and a stored meeting's *Translate* are not started while
+    *Translate offline* and a language to translate to are both chosen. Untick *Translate offline* to translate with Claude;
+  - a language the offline model cannot produce, or a name that is not in the offline language menu (one typed before
+    1.10.6, such as `yo`, or Latin, which only Claude translates), keeps Start disabled; one chosen during a recording is
+    left out of its final pass, and the result names it;
+  - the tick cannot change while a recording or a job runs. Started with `MT_BUSINESS` set to a value other than `0` or
+    empty in its environment (`launchctl setenv MT_BUSINESS 1`), the app shows it ticked, and it cannot be unticked.
+
+```bash
+MT_BUSINESS=1 python3 mt.py transcribe call.m4a --to English --offline --translator hy    # Apple silicon
+python3 mt.py transcribe call.m4a --to English --business                                 # Claude
+```
+
+With business use off, everything works as before. Turning it on deletes no model that is already downloaded (see
+[THIRD-PARTY.md](THIRD-PARTY.md#business-use) for the folder). The switch covers NLLB-200 only: checking the terms of every
+other component for your own use (for example the Gemma Terms of Use and their Prohibited Use Policy, the Claude API's terms,
+the ffmpeg binaries' GPL) remains your job. This is not legal advice.
+
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.14.0; the launcher, another project of the development repository, shows it with the date of the last change.
-Bump it when you change the tool or the app. 1.14.0 adds the iPhone and Android apps; the phones show the same version, and a
-change to a phone app alone keeps it (its build number tells the builds apart).
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.15.0; the launcher, another project of the development repository, shows it with the date of the last change.
+Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
+change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
+and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
 
 ## Tests
 

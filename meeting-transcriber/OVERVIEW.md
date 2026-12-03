@@ -101,14 +101,20 @@ vectors that `mt.py` itself produces ([shared/FORMAT.md](shared/FORMAT.md)). Ins
 | Translator | Needs | Languages | Quality / notes |
 |---|---|---|---|
 | **Claude** (default for the command line) | `ANTHROPIC_API_KEY`, internet; text is sent to the Claude API | any Claude handles | the project's reference quality |
-| **NLLB-200** (`--offline`) | a 1.4 GB model, once; then no internet | about 90 common languages (by name or code) | below Claude's; literal at times; **non-commercial licence** |
-| **Hy-MT3 7B** (`--offline --translator hy`, the app's default on Apple silicon) | Apple silicon, `mlx-lm`, a 4.2 GB download, about 6 GB beside the speech model (estimate) | 102 (in this app 92 of 101 targets); other lines fall back to NLLB | vendor figures only, no independent evaluation yet; Apache-2.0, commercial use allowed |
-| **TranslateGemma 12B** (`--offline --translator gemma`) | Apple silicon, `mlx-lm`, 16 GB memory advised, a 7 GB download | 51 languages; other lines fall back to NLLB | better than NLLB on the project's 5-sentence spot check (a spot check, not a benchmark); commercial use allowed by its terms |
+| **NLLB-200** (`--offline`) | a 1.4 GB model, once; then no internet | about 90 common languages (by name or code) | below Claude's; literal at times; **non-commercial licence**: never used in business use (§8) |
+| **Hy-MT3 7B** (`--offline --translator hy`, the app's default on Apple silicon) | Apple silicon, `mlx-lm`, a 4.2 GB download, about 6 GB beside the speech model (estimate) | 102 (in this app 92 of 101 targets); other lines fall back to NLLB (in business use they stay untranslated, with a note) | vendor figures only, no independent evaluation yet; Apache-2.0, commercial use allowed |
+| **TranslateGemma 12B** (`--offline --translator gemma`) | Apple silicon, `mlx-lm`, 16 GB memory advised, a 7 GB download | 51 languages; other lines fall back to NLLB (in business use they stay untranslated, with a note) | better than NLLB on the project's 5-sentence spot check (a spot check, not a benchmark); Gemma Terms of Use: no non-commercial clause, a Prohibited Use Policy |
 
 - **Live translation, side by side** (`record --live --to Russian`, app: *Also translate to*): each line is translated as it appears, without ever holding up the transcript (since 1.13.0, §3.3); a line the Mac could not translate in time says *at the end* and is translated by the final pass. Since 1.11.0 the pane shows the text and one column per translation, with a picker for which columns to show; *Copy* puts them on the clipboard tab-separated for a spreadsheet.
-- **One 7B translator per Mac** (since 1.13.0): Hy-MT3 or TranslateGemma is loaded by one process at a time. A job translating with it pauses after its current line when a recording wants to translate live, and goes on from where it stopped afterwards; a job beside a live recording uses the GPU at most half the time. Below 12 GB of memory (16 GB for TranslateGemma) the live translation uses NLLB and the chosen model translates at the end.
+- **One 7B translator per Mac** (since 1.13.0): Hy-MT3 or TranslateGemma is loaded by one process at a time. A job translating with it pauses after its current line when a recording wants to translate live, and goes on from where it stopped afterwards; a job beside a live recording uses the GPU at most half the time. Below 12 GB of memory (16 GB for TranslateGemma) the live translation uses NLLB and the chosen model translates at the end (in business use there is then no live translation; the chosen model translates at the end).
 - **Reuse:** finished translations are cached and reused; a translation made by one model is reused only by the same model.
 - The Mac app translates **offline by default** (untick *Translate offline on this Mac* to use Claude).
+- **Business use** (the app's *Business use* tick; `MT_BUSINESS=1` or `--business` on the command line): NLLB-200 is never
+  downloaded or run. An offline translation by NLLB (the command line's default offline translator) stops before anything
+  starts. Claude translates as before. Hy-MT3 and TranslateGemma leave lines in a language they lack untranslated. On
+  the command line a target they cannot produce, or a Mac where they cannot run, stops the run before it starts. In the
+  app such a target keeps Start disabled (one chosen during a recording is left out of its final pass); on a Mac where
+  they cannot run, a meeting is recorded and transcribed without a translation, and files are not started (§8).
 
 ### 3.7 Files and folders
 - **Output folder** (app default `~/Documents/Meeting Transcriber`, or `MT_OUT` on the command line): each meeting goes into a subfolder named after the hour it began (`26-11-22 14`). A second meeting in the same hour is numbered (`recording-2.*`); nothing is overwritten.
@@ -200,7 +206,7 @@ The language is decided **once per chunk of speech**, so how speech is cut decid
 
 ### Translation
 - **Offline translation is below Claude's quality.** NLLB works one sentence at a time, can be literal ("Guten Tag zusammen" became "Have a good day together" in a test), writes Chinese with ASCII punctuation, and a wrong language tag gives a wrong translation. Names, numbers and idioms deserve a check.
-- **NLLB's weights are non-commercial (CC-BY-NC 4.0), and Meta calls NLLB-200 a research model**, not meant for certified translation. Use Claude or another model for commercial or legally binding work. Hy-MT3's licence (Apache-2.0) and TranslateGemma's terms allow commercial use.
+- **NLLB's weights are non-commercial (CC-BY-NC 4.0), and Meta calls NLLB-200 a research model**, not meant for certified translation. Use Claude or another model for commercial or legally binding work, and turn on business use, which keeps NLLB-200 out entirely (§8). Hy-MT3's licence (Apache-2.0) allows commercial use; TranslateGemma's terms have no non-commercial clause but a Prohibited Use Policy.
 - **Translation with Claude sends the transcript text to the Claude API** and costs API usage.
 - **TranslateGemma** is limited to 51 languages, to Apple silicon, and to machines with about 16 GB of memory; a whole 3-hour meeting takes about an hour per language at the end (estimated, **not measured**), less with live translation.
 - **Hy-MT3**'s quality figures are Tencent's own (no independent evaluation yet, none per language pair for Russian or German); it runs on Apple silicon only, its memory and speed on a Mac are **not measured**, and its 4-bit weights are a third party's copy (NetProjects), pinned and checked by SHA-256.
@@ -221,11 +227,13 @@ The language is decided **once per chunk of speech**, so how speech is cut decid
   installed again every 7 days. The phones have no speaker labels and no Claude translation, their translators know fewer
   languages than Whisper, and the iPhone app finds speech with a simpler, energy-based detector than `mt.py`'s.
 
-## 8. Licences and attributions
+## 8. Licences, attributions and business use
 
-- Speech model: OpenAI Whisper weights as published for `large-v3-turbo`, run through faster-whisper (SYSTRAN) or mlx-whisper. Diarization: sherpa-onnx with pyannote segmentation 3.0 and 3D-Speaker ERes2Net embeddings. Offline translation: NLLB-200 (Meta, CC-BY-NC 4.0) converted for CTranslate2 by OpenNMT; Hy-MT3 7B (Tencent, Apache-2.0; the 4-bit MLX copy by NetProjects); TranslateGemma (Google; Gemma Terms of Use). The ffmpeg binaries fetched by `static-ffmpeg` are GPL builds of [FFmpeg](https://ffmpeg.org).
+- **The project's own code is licensed under the MIT licence**, `Copyright (c) 2026 AVZa-BL`: [LICENSE](LICENSE). Every third-party component keeps its own licence; [THIRD-PARTY.md](THIRD-PARTY.md) lists the ones the project bundles, downloads or calls directly, with their licence and the primary source it was read from (on 1 December 2026); packages those pull in are named as not enumerated. The Gradle Wrapper in `android/` is third-party code under Apache-2.0.
+- Speech model: OpenAI Whisper weights as published for `large-v3-turbo` (MIT), run through faster-whisper (SYSTRAN) or mlx-whisper. Diarization: sherpa-onnx with pyannote segmentation 3.0 and 3D-Speaker ERes2Net embeddings. Offline translation: NLLB-200 (Meta, CC-BY-NC 4.0) converted for CTranslate2 by OpenNMT; Hy-MT3 7B (Tencent, Apache-2.0; the 4-bit MLX copy by NetProjects); TranslateGemma (Google; Gemma Terms of Use). The ffmpeg binaries fetched by `static-ffmpeg` at first use (the app does not bundle them) are GPL builds of [FFmpeg](https://ffmpeg.org) (read on macOS and Windows; the Linux builds not checked).
 - Phones: WhisperKit (argmax-oss-swift, MIT) with the Core ML Whisper models of argmaxinc/whisperkit-coreml (MIT) and Apple's Translation framework on the iPhone; whisper.cpp and ggml (MIT) with the ggerganov/whisper.cpp models (MIT), Silero VAD 6.2.0 from ggml-org/whisper-vad (MIT), and ML Kit translation (Google's ML Kit terms) on Android.
-- Each component keeps its own licence; check them before commercial use. **This repository's own licence is not yet stated**: until a LICENSE file is added, the default copyright rules apply.
+- **Business use.** NLLB-200's licence is non-commercial. The business-use switch (the Mac app's *Business use* tick, or `MT_BUSINESS=1` / `--business` on `transcribe`, `translate`, `record`, `show`, `call`, `follow` and `prepare`) keeps NLLB-200 from being downloaded, loaded or run by any path. An offline translation by NLLB stops before anything starts (exit code 2). Hy-MT3 and TranslateGemma leave the lines of a language they lack untranslated, with a note, and a target they cannot produce stops the run before it starts. When they cannot run, NLLB does not take over. Live translation never uses NLLB, and `prepare` never fetches it (nor does it in personal use). In business use the Mac app never starts a job `mt.py` would refuse for it: its menu then has no NLLB-200, a recording on a Mac where no offline model can run is transcribed without a translation (the window says so), and files, or a language the model lacks or the offline menu does not have, keep Start disabled. Claude translation and transcription are unaffected; with the switch off nothing changes. Details: [README.md](README.md#licence-and-business-use), [THIRD-PARTY.md](THIRD-PARTY.md#business-use).
+- The switch covers NLLB-200 only. Checking every other component's terms for your own use remains your job; this overview is not legal advice.
 
 ## 9. Where to look next
 
@@ -233,3 +241,4 @@ The language is decided **once per chunk of speech**, so how speech is cut decid
 - [ios/README.md](ios/README.md) and [android/README.md](android/README.md): the phone apps and how to install them;
   [shared/FORMAT.md](shared/FORMAT.md): what they write.
 - `tests/test_mt.py` and `app/Tests/CoreTests/main.swift`: the Python and Swift test suites.
+- [LICENSE](LICENSE) and [THIRD-PARTY.md](THIRD-PARTY.md): the project's licence and every third-party component's.

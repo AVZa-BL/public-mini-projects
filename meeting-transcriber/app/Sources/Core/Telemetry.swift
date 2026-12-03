@@ -362,7 +362,10 @@ struct TelemetryModel: Equatable {
         case .skip(let s):
             skippedTotal = s.total
             if s.lines > 0 {
-                milestones.append(Timed(at: at, value: "\(s.lines) line\(s.lines == 1 ? "" : "s") left for the end" + TelemetryModel.reasonText(s.reason)))
+                let lines = "\(s.lines) line\(s.lines == 1 ? "" : "s")"
+                milestones.append(Timed(at: at, value: s.reason == "business"   // not at the end either: kept in the original
+                    ? lines + " not translated: the offline model lacks their language, and NLLB-200 is not used in business use"
+                    : lines + " left for the end" + TelemetryModel.reasonText(s.reason)))
             }
         case .queue(let q):
             let previous = queue.last?.value.state

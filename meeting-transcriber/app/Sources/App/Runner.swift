@@ -42,6 +42,8 @@ final class Runner: ObservableObject {
     @Published private(set) var ffmpegMissing = false
     @Published private(set) var recordings: [Recordings.Entry] = []     // what the data folder holds
     @Published private(set) var hasAPIKey = false
+    /// Whether Hy-MT3 and TranslateGemma can run here: Apple silicon with mlx-lm in the engine (the setup's Apple-GPU step).
+    @Published private(set) var gpuTranslators = false
     @Published private(set) var hasHFToken = false        // the Hugging Face token the optional pyannote backend needs once
     @Published private(set) var lastFolder: String? = nil // the data folder of the last finished job (its speakers can be named)
     @Published private(set) var keySource = ""
@@ -106,7 +108,15 @@ final class Runner: ObservableObject {
             self?.telemetryShown = shown
             self?.updateSampler()
         }
+        gpuTranslators = Runner.machine == "arm64" && engine.gpuTranslatorsInstalled()   // before the window's first look
     }
+
+    /// MT_BUSINESS=1 in the environment the app was started with (launchctl, a shell): business use whatever the tick says,
+    /// as mt.py would take it anyway (BusinessUse.isOn).
+    static let businessInherited = BusinessUse.isOn(ticked: false, environment: ProcessInfo.processInfo.environment)
+
+    /// Business use now: the window's "Business use" tick (stored under "businessUse") or MT_BUSINESS=1 inherited.
+    static var businessUse: Bool { return UserDefaults.standard.bool(forKey: "businessUse") || businessInherited }
 
     /// The recording slot is taken from Start until the recording's transcription is queued (or its end reported): the
     /// follower may still be finishing after the capture stopped, and a second recording must not touch its fields meanwhile.
@@ -143,6 +153,7 @@ final class Runner: ObservableObject {
             let ready = engine.isReady(appVersion: Runner.appVersion, readMarker: { try? String(contentsOf: marker, encoding: .utf8) })
             engineStatus = ready ? .ready : .needsSetup
         }
+        gpuTranslators = Runner.machine == "arm64" && engine.gpuTranslatorsInstalled()      // a setup may have changed it
         // ffmpeg: the engine fetches it at setup when the system has none, so only a failed fetch (reported by `prepare`) matters.
         recordings = Recordings.scan(data: engine.data)
         hasHFToken = KeyStore.load(KeyStore.hfAccount) != nil
@@ -230,7 +241,7 @@ final class Runner: ObservableObject {
                             environment: environment(settings, apiKey: apiKey, yield: isRecording), label: "")
             let what = settings.mode == .files ? "Transcribing \(settings.files.count) file\(settings.files.count == 1 ? "" : "s")"
                                                 : "Translating \(settings.files.count) file\(settings.files.count == 1 ? "" : "s")"
-            enqueue([step], kind: settings.mode == .files ? .transcribe : .translate, label: what, targets: settings.targets)
+            enqueue([step], kind: settings.mode == .files ? .transcribe : .translate, label: what, targets: settings.translatedTargets)
         }
     }
 
@@ -240,16 +251,17 @@ final class Runner: ObservableObject {
         let step = Step(executable: engine.python.path,
                         arguments: settings.transcribeRecordingArguments(scriptPath: folder.appendingPathComponent("mt.py").path, entry: entry),
                         environment: environment(settings, apiKey: apiKey, yield: isRecording), label: "")
-        enqueue([step], kind: .transcribe, label: "Transcribing " + entry.label, folder: entry.folder, targets: settings.targets)
+        enqueue([step], kind: .transcribe, label: "Transcribing " + entry.label, folder: entry.folder, targets: settings.translatedTargets)
     }
 
-    /// Translates a stored meeting into the languages chosen in the window.
+    /// Translates a stored meeting into the languages chosen in the window (not at all when nothing may translate it
+    /// offline in business use: JobSettings.offlineBlocked).
     func translateStored(_ entry: Recordings.Entry, settings: JobSettings) {
-        guard engineStatus == .ready, let folder = Runner.engineFolder, !settings.targets.isEmpty else { return }
+        guard engineStatus == .ready, let folder = Runner.engineFolder, !settings.translatedTargets.isEmpty else { return }
         let step = Step(executable: engine.python.path,
                         arguments: settings.translateStoredArguments(scriptPath: folder.appendingPathComponent("mt.py").path, entry: entry),
                         environment: environment(settings, apiKey: apiKey, yield: isRecording), label: "")
-        enqueue([step], kind: .translate, label: "Translating " + entry.label, folder: entry.folder, targets: settings.targets)
+        enqueue([step], kind: .translate, label: "Translating " + entry.label, folder: entry.folder, targets: settings.translatedTargets)
     }
 
     /// Takes a waiting job out of the queue.
@@ -268,7 +280,7 @@ final class Runner: ObservableObject {
         recordingCancelled = false
         stopSent = false
         recordingState = RunState(kind: .record)
-        recordingState?.targets = settings.translatesLive ? settings.targets : []
+        recordingState?.targets = settings.translatesLive ? settings.translatedTargets : []
         startTelemetry(settings)
         recordingSince = Date()
         pauseClock = PauseClock()
@@ -322,9 +334,10 @@ final class Runner: ObservableObject {
             var seed = RunState(kind: .transcribe)
             seed.lines = s.lines                      // the live lines stay on screen; the final pass refines them in place
             seed.notes = s.notes
+            if let note = settings.untranslatedNote { seed.notes.append(note) }   // with the result, not in the transcript
             if queue.isIdle { recordingState = nil }  // the recording panel gives way to the job (pump() does it when the job waited)
             enqueue([step], kind: .transcribe, label: "Transcribing " + entry.label, seed: seed, folder: entry.folder,
-                    targets: settings.targets)
+                    targets: settings.translatedTargets)
         } else {
             if status == 0, !recordingCancelled, folder != nil, settings?.transcribeLater == false {
                 s.apply(.note("The recording could not be found in the data folder, so it was not transcribed."))
@@ -460,7 +473,7 @@ final class Runner: ObservableObject {
         stopSent = false
         callNote = nil
         recordingState = RunState(kind: .record)
-        recordingState?.targets = settings.translatesLive ? settings.targets : []
+        recordingState?.targets = settings.translatesLive ? settings.translatedTargets : []
         startTelemetry(settings)
         recordingSince = Date()
         pauseClock = PauseClock()
@@ -653,10 +666,11 @@ final class Runner: ObservableObject {
                 var seed = RunState(kind: .transcribe)
                 seed.lines = s.lines                      // the live lines stay on screen; the final pass refines them in place
                 seed.notes = s.notes
+                if let note = settings.untranslatedNote { seed.notes.append(note) }   // with the result, not in the transcript
                 let name = settings.recordName.trimmingCharacters(in: .whitespaces)
                 if self.queue.isIdle { self.recordingState = nil }   // the recording panel gives way to the job (pump() does it when the job waited)
                 self.enqueue([step], kind: .transcribe, label: "Transcribing the call" + (name.isEmpty ? "" : " " + name),
-                             seed: seed, folder: self.callFolder?.path, targets: settings.targets)
+                             seed: seed, folder: self.callFolder?.path, targets: settings.translatedTargets)
                 self.releaseRecording()
                 self.updateActivity()
             }
@@ -870,6 +884,10 @@ final class Runner: ObservableObject {
         // inherited from a shell or launchctl would otherwise override a choice of NLLB.
         env.removeValue(forKey: "MT_TRANSLATOR")
         for (k, v) in step.environment { env[k] = v }
+        // Business use reaches every mt.py process this app starts (jobs, recordings, the follower, the setup's prepare, a
+        // rename), whichever way its step was built: mt.py then never downloads, loads or runs NLLB-200. An inherited
+        // MT_BUSINESS is never removed.
+        if Runner.businessUse { env[BusinessUse.key] = "1" }
         // Apps started from the Finder get a short PATH; ffmpeg lives in Homebrew's folders.
         env["PATH"] = Engine.extraPath
         p.environment = env

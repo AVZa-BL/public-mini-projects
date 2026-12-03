@@ -867,6 +867,10 @@ do {
     expect(q.milestones.map { $0.value } == ["7 lines left for the end (the translation was behind)", "Translation behind: newest lines first",
                                               "Loading Hy-MT3-7B-MLX-4bit", "Hy-MT3-7B-MLX-4bit loaded in 6.2 s"]
            && q.models["translator"]?.loadMs == 6200, "milestones: plain words, once per change")
+    var biz = TelemetryModel()
+    biz.ingest(.skip(SkipStat(reason: "business", lines: 1, targets: ["English"], total: 1)), at: 1)
+    expect(biz.milestones.map { $0.value } == ["1 line not translated: the offline model lacks their language, and NLLB-200 is not used in business use"],
+           "milestones: a business-use skip is not 'left for the end'")
     var states = TelemetryModel()
     states.ingest(.model(ModelStat(role: "translator", state: .waiting)), at: 0)
     expect(states.translatorState == .waiting && TelemetryModel().translatorState == .unknown, "the translator's state without queue samples")
@@ -1165,6 +1169,225 @@ do {
     let perEvent = Date().timeIntervalSince(start) / 10_000 * 1000
     print(String(format: "timing: 10,000 LINE events applied, %.4f ms per event (%d lines; the 1.12.0 model layer took 0.47 ms at 10,000 lines)",
                  perEvent, timed.lines.count))
+}
+
+// MARK: business use: NLLB-200 (CC-BY-NC 4.0, non-commercial) is never used
+do {
+    // The switch: the tick, or MT_BUSINESS inherited, read as mt.py's _business_env reads it (unset, empty, 0: personal).
+    expect(!BusinessUse.isOn(ticked: false, environment: [:]) && BusinessUse.isOn(ticked: true, environment: [:])
+           && BusinessUse.isOn(ticked: false, environment: ["MT_BUSINESS": "1"]) && BusinessUse.isOn(ticked: true, environment: ["MT_BUSINESS": "0"])
+           && !BusinessUse.isOn(ticked: false, environment: ["MT_BUSINESS": "0"]) && !BusinessUse.isOn(ticked: false, environment: ["MT_BUSINESS": ""])
+           && !BusinessUse.isOn(ticked: false, environment: ["MT_BUSINESS": " 0 "]),
+           "business: on with the tick or an inherited MT_BUSINESS=1; unset, empty or 0 is personal use")
+    expect(BusinessUse.isOn(ticked: false, environment: ["MT_BUSINESS": "true"]) && BusinessUse.isOn(ticked: false, environment: ["MT_BUSINESS": "yes"]),
+           "business: any other inherited value is business use, as mt.py takes it (a mistyped switch must not let NLLB-200 run)")
+    expect(BusinessUse.key == "MT_BUSINESS", "business: mt.py's environment variable")
+
+    // The menu and the model a job gets.
+    expect(OfflineTranslator.menu(business: true) == [.hy, .gemma] && OfflineTranslator.menu(business: false) == OfflineTranslator.allCases,
+           "business: the offline menu has no NLLB-200; personal use keeps all three")
+    let all = OfflineTranslator.allCases
+    expect(all.allSatisfy { chosen in [true, false].allSatisfy { gpu in
+        OfflineTranslator.forJob(chosen: chosen, appleSilicon: true, gpuTranslators: gpu, business: false) == chosen
+            && OfflineTranslator.forJob(chosen: chosen, appleSilicon: false, gpuTranslators: gpu, business: false) == .nllb } },
+           "personal use as before: the chosen model on Apple silicon (whatever is installed), NLLB on an Intel Mac")
+    expect(OfflineTranslator.forJob(chosen: .nllb, appleSilicon: true, gpuTranslators: true, business: true) == .hy,
+           "business: a stored NLLB choice gives Hy-MT3, the default on Apple silicon")
+    expect(OfflineTranslator.forJob(chosen: .gemma, appleSilicon: true, gpuTranslators: true, business: true) == .gemma
+           && OfflineTranslator.forJob(chosen: .hy, appleSilicon: true, gpuTranslators: true, business: true) == .hy,
+           "business: a TranslateGemma or Hy-MT3 choice is kept")
+    expect(all.allSatisfy { chosen in
+        OfflineTranslator.forJob(chosen: chosen, appleSilicon: false, gpuTranslators: true, business: true) == nil
+            && OfflineTranslator.forJob(chosen: chosen, appleSilicon: false, gpuTranslators: false, business: true) == nil
+            && OfflineTranslator.forJob(chosen: chosen, appleSilicon: true, gpuTranslators: false, business: true) == nil },
+           "business: no offline model on an Intel Mac or without the Apple-GPU step (mlx-lm)")
+    expect(all.allSatisfy { chosen in [true, false].allSatisfy { arm in [true, false].allSatisfy { gpu in
+        OfflineTranslator.forJob(chosen: chosen, appleSilicon: arm, gpuTranslators: gpu, business: true) != .nllb } } },
+           "business: NLLB-200 is never the model a job gets")
+
+    // Every command the app builds, in business use: NLLB-200 (mt.py's default offline model: --offline without
+    // --translator) is never asked for, whatever the form holds.
+    let entry = Recordings.Entry(folder: "/d/1", name: "x", date: nil, kind: .single(audio: "/d/1/a.wav"), hasTranscript: true, hasCheckpoint: false)
+    let callEntry = Recordings.Entry(folder: "/d/2", name: "c", date: nil, kind: .call(mic: "/d/2/mic.wav", system: "/d/2/system.wav"), hasTranscript: false, hasCheckpoint: true)
+    func commands(_ s: JobSettings) -> [[String]] {
+        return [s.arguments(scriptPath: "m"), s.recordingArguments(scriptPath: "m"),
+                s.followArguments(scriptPath: "m", mic: "a.wav", system: "b.wav", into: "/d"),
+                s.callArguments(scriptPath: "m", mic: "a.wav", system: "b.wav", into: "/d"),
+                s.translateStoredArguments(scriptPath: "m", entry: entry),
+                s.transcribeRecordingArguments(scriptPath: "m", entry: entry), s.transcribeRecordingArguments(scriptPath: "m", entry: callEntry)]
+    }
+    func asksForNLLB(_ args: [String]) -> Bool {
+        guard args.contains("--offline") else { return false }
+        guard let i = args.firstIndex(of: "--translator"), i + 1 < args.count else { return true }
+        return args[i + 1] == "nllb"
+    }
+    var everyCase = true
+    for mode in JobSettings.Mode.allCases {
+        for model in all {
+            for offline in [true, false] {
+                var s = JobSettings(); s.mode = mode; s.files = ["/m/a.mp3"]; s.targets = ["English", "German"]
+                s.offline = offline; s.translator = model; s.business = true; s.live = true
+                if commands(s).contains(where: asksForNLLB) { everyCase = false; print("asks for NLLB: \(mode) \(model) offline=\(offline)") }
+                if s.environment(home: "/h", apiKey: "sk-x")["MT_BUSINESS"] != "1" { everyCase = false }
+            }
+        }
+    }
+    expect(everyCase, "business: no command asks for NLLB-200, and every job's environment has MT_BUSINESS=1")
+
+    var hy = JobSettings(); hy.files = ["/m/a.mp3"]; hy.targets = ["English"]; hy.offline = true; hy.translator = .hy; hy.business = true
+    expect(hy.arguments(scriptPath: "m") == ["m", "transcribe", "/m/a.mp3", "--offline", "--translator", "hy", "--to", "English"]
+           && !hy.offlineBlocked && hy.translatedTargets == ["English"], "business on Apple silicon: Hy-MT3 translates offline as usual")
+    var hyLive = hy; hyLive.mode = .record
+    expect(hyLive.translatesLive && hyLive.recordingArguments(scriptPath: "m").suffix(5) == ["--offline", "--translator", "hy", "--to", "English"],
+           "business: the live translation uses Hy-MT3")
+
+    // No offline model (the window gives NLLB then): not translated, not sent to Claude, no key asked for.
+    var blocked = hy; blocked.translator = .nllb
+    expect(blocked.offlineBlocked && blocked.translatedTargets.isEmpty && blocked.arguments(scriptPath: "m") == ["m", "transcribe", "/m/a.mp3"],
+           "business without an offline model: the meeting is transcribed, not translated")
+    expect(!blocked.needsAPIKey && blocked.environment(home: "/h", apiKey: "sk-x")["ANTHROPIC_API_KEY"] == nil,
+           "business without an offline model: no silent switch to Claude (no key needed or passed)")
+    var blockedRec = blocked; blockedRec.mode = .record
+    expect(!blockedRec.translatesLive && !blockedRec.recordingArguments(scriptPath: "m").contains("--to")
+           && !blockedRec.followArguments(scriptPath: "m", mic: "a", system: "b", into: "/d").contains("--to")
+           && !blockedRec.callArguments(scriptPath: "m", mic: "a", system: "b").contains("--to"),
+           "business without an offline model: no live translation, and the recording's final pass translates nothing")
+    expect(blockedRec.validationProblems(isDirectory: { _ in true }).isEmpty, "business without an offline model: a recording still starts")
+    expect(blockedRec.untranslatedNote == "Not translated into English: NLLB-200 is not used in business use, and neither Hy-MT3 nor TranslateGemma can run on this Mac.",
+           "business without an offline model: the recording's result says what was not translated")
+    var blockedTr = blocked; blockedTr.mode = .translate; blockedTr.files = ["/t/a.txt"]
+    expect(blockedTr.validationProblems(isDirectory: { _ in true }) == [BusinessUse.translateBlocked],
+           "business without an offline model: transcript files cannot be translated offline (Start is blocked)")
+    expect(blocked.mode == .files && blocked.validationProblems(isDirectory: { _ in true }) == [BusinessUse.translateBlocked],
+           "business without an offline model: audio files are not started untranslated (mt.py would refuse them, exit 2)")
+    expect(hy.untranslatedNote == nil, "business with a model that has every chosen language: nothing to say")
+    var lateYoruba = hyLive; lateYoruba.targets = ["English", "Yoruba", "Zulu"]
+    expect(lateYoruba.translatedTargets == ["English"]
+           && lateYoruba.untranslatedNote == "Not translated into Yoruba and Zulu: Hy-MT3 cannot translate into them, and NLLB-200 is not used in business use.",
+           "business: languages the model lacks, chosen during a recording, are named in its result")
+    expect(blocked.translateStoredArguments(scriptPath: "m", entry: entry) == ["m", "translate", "/d/1"] && blocked.translatedTargets.isEmpty,
+           "business without an offline model: a stored meeting is not translated (the window disables its Translate)")
+    var claude = blocked; claude.offline = false
+    expect(!claude.offlineBlocked && claude.needsAPIKey && claude.arguments(scriptPath: "m") == ["m", "transcribe", "/m/a.mp3", "--to", "English"]
+           && claude.environment(home: "/h", apiKey: "sk-x")["ANTHROPIC_API_KEY"] == "sk-x" && claude.environment(home: "/h", apiKey: "sk-x")["MT_BUSINESS"] == "1",
+           "business with offline unticked: Claude translates, as in personal use (with MT_BUSINESS=1)")
+    var noTargets = blocked; noTargets.targets = []
+    expect(!noTargets.offlineBlocked && noTargets.validationProblems(isDirectory: { _ in true }).isEmpty, "business: nothing to translate, nothing blocked")
+
+    // Personal use is unchanged: NLLB is passed as before, and no MT_BUSINESS.
+    var personal = blocked; personal.business = false
+    expect(!personal.offlineBlocked && personal.arguments(scriptPath: "m") == ["m", "transcribe", "/m/a.mp3", "--offline", "--to", "English"]
+           && personal.environment(home: "/h", apiKey: nil)["MT_BUSINESS"] == nil, "personal use: NLLB as before, no MT_BUSINESS")
+
+    // A language the offline model cannot produce (NLLB-200 would take it in personal use; mt.py refuses it in business
+    // use, exit 2): Start is blocked, and no command asks for it.
+    let menu = Set(Languages.targetAll)
+    expect(OfflineTranslator.hyLacks.isSubset(of: menu) && OfflineTranslator.gemmaTargets.isSubset(of: menu)
+           && menu.count - OfflineTranslator.hyLacks.count == 92 && OfflineTranslator.gemmaTargets.count == 54,
+           "the models' languages are names of the target menu: Hy-MT3 92 of 101 (tests/test_mt.py's count), TranslateGemma 54")
+    expect(OfflineTranslator.hy.lacking(["English", "Yoruba", "Zulu", "Klingon"]) == ["Yoruba", "Zulu"]
+           && OfflineTranslator.gemma.lacking(["English", "Yoruba", "Zulu", "Klingon"]) == ["Yoruba"]
+           && OfflineTranslator.nllb.lacking(["Yoruba"]).isEmpty && OfflineTranslator.gemma.lacking(["Brazilian Portuguese", "Traditional Chinese"]).isEmpty,
+           "lacking: the menu's languages a model cannot produce; a name the menu lacks is left to mt.py")
+    // A name off the offline menu (typed before 1.10.6, or one only Claude translates): mt.py would refuse the whole job in
+    // business use (a live recording included), so it is unsupported there; in personal use it is still left to mt.py.
+    var legacy = hy; legacy.mode = .record; legacy.live = true; legacy.targets = ["English", "yo", "Latin", "Yoruba"]
+    expect(legacy.unsupportedTargets == ["yo", "Latin", "Yoruba"] && legacy.translatedTargets == ["English"]
+           && !legacy.recordingArguments(scriptPath: "m").contains("yo") && !legacy.recordingArguments(scriptPath: "m").contains("Latin")
+           && legacy.validationProblems(isDirectory: { _ in true }) == [BusinessUse.unsupportedTargets(["yo", "Latin", "Yoruba"], model: .hy)],
+           "business: names off the offline menu are never passed, and Start is blocked for them")
+    expect(BusinessUse.unsupportedTargets(["yo", "Latin", "Yoruba"], model: .hy) == "Hy-MT3 cannot translate into Yoruba, and NLLB-200 is not used in business use; yo and Latin are not in the offline language menu, which business use keeps to (names typed before 1.10.6, or ones only Claude translates): choose other languages, or untick “Translate offline” to translate with Claude."
+           && BusinessUse.unsupportedTargets(["Latin"], model: .gemma) == "Latin is not in the offline language menu, which business use keeps to (a name typed before 1.10.6, or one only Claude translates): choose other languages, or untick “Translate offline” to translate with Claude.",
+           "business: the problem names the model's gaps and the names off the menu apart")
+    expect(legacy.untranslatedNote == "Not translated into Yoruba: Hy-MT3 cannot translate into it, and NLLB-200 is not used in business use. Not translated: yo and Latin are not in the offline language menu, which business use keeps to (names typed before 1.10.6, or ones only Claude translates).",
+           "business: the recording's result names both kinds")
+    var legacyPersonal = legacy; legacyPersonal.business = false; legacyPersonal.translator = .nllb
+    expect(legacyPersonal.unsupportedTargets.isEmpty && legacyPersonal.translatedTargets == ["English", "yo", "Latin", "Yoruba"],
+           "personal use: names off the menu are left to mt.py, as before")
+    var legacyClaude = legacy; legacyClaude.offline = false
+    expect(legacyClaude.unsupportedTargets.isEmpty && legacyClaude.translatedTargets == ["English", "yo", "Latin", "Yoruba"],
+           "business with Claude: every chosen name is translated, as before")
+    var yo = hy; yo.targets = ["English", "Zulu", "Yoruba"]
+    expect(yo.unsupportedTargets == ["Zulu", "Yoruba"] && yo.translatedTargets == ["English"]
+           && yo.validationProblems(isDirectory: { _ in true }) == [BusinessUse.unsupportedTargets(["Zulu", "Yoruba"], model: .hy)],
+           "business: Hy-MT3 cannot produce Zulu and Yoruba: Start is blocked, and they are never passed")
+    expect(BusinessUse.unsupportedTargets(["Zulu", "Yoruba"], model: .hy) == "Hy-MT3 cannot translate into Zulu and Yoruba, and NLLB-200 is not used in business use: choose other languages, or untick “Translate offline” to translate with Claude."
+           && BusinessUse.unsupportedTargets(["Zulu"], model: .hy).contains("choose other languages or TranslateGemma as the offline model,")
+           && BusinessUse.unsupportedTargets(["Welsh"], model: .gemma).hasPrefix("TranslateGemma cannot translate into Welsh,")
+           && BusinessUse.unsupportedTargets(["Welsh"], model: .gemma).contains("or Hy-MT3 as the offline model"),
+           "business: the problem names the model, the languages, and the other model when it can do them all")
+    expect(BusinessUse.list(["A"]) == "A" && BusinessUse.list(["A", "B"]) == "A and B" && BusinessUse.list(["A", "B", "C"]) == "A, B and C",
+           "list of languages")
+    var everyTarget = true
+    for model in all {
+        for target in Languages.targetAll {
+            for mode in JobSettings.Mode.allCases {
+                var s = JobSettings(); s.mode = mode; s.files = ["/m/a.mp3"]; s.targets = ["English", target]; s.offline = true
+                s.translator = model; s.business = true
+                let lacking = model == .nllb ? [] : model.lacking([target])
+                for args in commands(s) where lacking.contains(where: { args.contains($0) }) { everyTarget = false; print("passes \(target) to \(model)") }
+                if !lacking.isEmpty && s.validationProblems(isDirectory: { _ in true }).isEmpty { everyTarget = false; print("starts \(target) with \(model)") }
+            }
+        }
+    }
+    expect(everyTarget, "business: no command passes a language its offline model lacks, and Start is blocked for it")
+    var yoLater = yo; yoLater.mode = .record; yoLater.transcribeLater = true
+    expect(yoLater.validationProblems(isDirectory: { _ in true }).isEmpty, "business: a recording that only records translates nothing, so it starts")
+    var yoClaude = yo; yoClaude.offline = false
+    var yoPersonal = yo; yoPersonal.business = false
+    expect(yoClaude.unsupportedTargets.isEmpty && yoClaude.translatedTargets == yo.targets && yoPersonal.unsupportedTargets.isEmpty
+           && yoPersonal.translatedTargets == yo.targets && yoPersonal.validationProblems(isDirectory: { _ in true }).isEmpty,
+           "Claude, or personal use (NLLB takes what Hy-MT3 lacks): every chosen language is translated, as before")
+
+    // The final pass of a recording started in business use stays in business use.
+    var form = hy; form.business = false
+    expect(hyLive.atStop(now: form).business && form.atStop(now: hyLive).business && !form.atStop(now: form).business,
+           "business at Start or now: the recording's final pass is in business use")
+
+    // The texts: personal hints unchanged; business hints say NLLB-200 is not used and never that NLLB takes over.
+    expect(all.allSatisfy { $0.hint == $0.hint(business: false) }, "hint: personal use is the hint as before")
+    expect(OfflineTranslator.hy.hint.contains("goes to NLLB, which is fetched too") && OfflineTranslator.gemma.hint.contains("the others go to NLLB")
+           && OfflineTranslator.hy.hint.hasSuffix("NLLB translates and a note says so."), "hint: personal use still names NLLB's part")
+    expect([OfflineTranslator.hy, .gemma].allSatisfy { m in
+        let h = m.hint(business: true)
+        return h.contains("NLLB-200 is not used in business use") && h.contains("NLLB-200 does not take over") && !h.contains("goes to NLLB")
+            && !h.contains("go to NLLB") && !h.contains("NLLB translates") && !h.contains("fetched too")
+            && h.contains(m == .hy ? "(Apache-2.0) allows commercial use" : "has no non-commercial clause") },
+           "hint: business use says what happens instead of NLLB")
+    expect(!BusinessUse.explanation.isEmpty && BusinessUse.explanation.contains("NLLB-200") && BusinessUse.explanation.contains("non-commercial")
+           && BusinessUse.explanation.contains("Hy-MT3") && BusinessUse.explanation.contains("TranslateGemma") && BusinessUse.explanation.contains("Claude"),
+           "business: the tick's explanation")
+    let intel = BusinessUse.noOfflineTranslator(appleSilicon: false, recording: true)
+    let noStep = BusinessUse.noOfflineTranslator(appleSilicon: true, recording: true)
+    let files = BusinessUse.noOfflineTranslator(appleSilicon: true, recording: false)
+    let beforeSetup = BusinessUse.noOfflineTranslator(appleSilicon: true, recording: true, engineReady: false)
+    expect(intel.contains("need Apple silicon") && !intel.contains("Set Up Speech Engine Again") && intel.contains("transcribed without a translation")
+           && intel.contains("untick “Translate offline”"), "business notice: an Intel Mac")
+    expect(noStep.contains("not installed") && noStep.contains("Set Up Speech Engine Again…") && noStep.contains("untick “Translate offline”"),
+           "business notice: Apple silicon without the Apple-GPU step")
+    expect(files.contains("Files are not started") && !files.contains("transcribed without"), "business notice: files (audio or transcripts)")
+    expect(beforeSetup.contains("not set up yet") && !beforeSetup.contains("did not succeed") && !beforeSetup.contains("Set Up Speech Engine Again"),
+           "business notice before the first setup: no failed Apple-GPU step is blamed")
+    expect(BusinessUse.translateBlocked.contains("choose no language to translate to"), "business: the block says both ways out")
+
+    // Whether Hy-MT3 and TranslateGemma's package (mlx-lm) is in the engine: found as mt.py finds it, by its folder.
+    let eng = Engine(home: URL(fileURLWithPath: "/Users/u"))
+    let lib = eng.venv.appendingPathComponent("lib").path
+    expect(eng.gpuTranslatorsInstalled(contents: { $0 == lib ? ["python3.12"] : nil },
+                                       fileExists: { $0 == lib + "/python3.12/site-packages/mlx_lm" }), "mlx-lm: installed")
+    expect(!eng.gpuTranslatorsInstalled(contents: { $0 == lib ? ["python3.12"] : nil }, fileExists: { $0.hasSuffix("/mlx_whisper") }),
+           "mlx-lm: only mlx-whisper installed is not enough")
+    expect(!eng.gpuTranslatorsInstalled(contents: { _ in nil }, fileExists: { _ in true }), "mlx-lm: no engine yet")
+    expect(!eng.gpuTranslatorsInstalled(contents: { _ in [".DS_Store", "site-packages"] }, fileExists: { _ in true }),
+           "mlx-lm: only python* folders are looked in")
+
+    // mt.py's refusal (exit 2, on stderr, which the app reads with stdout) ends the job as failed with it as the last log
+    // line: the window's alert shows that line for a failed job (ContentView.alertMessage).
+    let refusal = "error: NLLB-200 is not used in business use (MT_BUSINESS=1 or --business): its licence, CC-BY-NC 4.0, is non-commercial. Translate with Claude (leave out --offline) or, on Apple silicon, with --translator hy or --translator gemma."
+    var refused = RunState(kind: .transcribe)
+    refused.apply(EventParser.parse(refusal))
+    refused.finish(exitStatus: 2, stopRequested: false)
+    expect(refused.outcome == .failed(2) && refused.log.last == refusal, "business: mt.py's refusal is the failed job's last log line, shown in its alert")
 }
 
 print("\(passes) passed, \(failures) failed")

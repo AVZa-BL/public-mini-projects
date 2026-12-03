@@ -105,6 +105,51 @@ def _cache_mb(value):
 MLX_CACHE_MB = _cache_mb(os.environ.get("MT_MLX_CACHE_MB"))   # the MLX buffer cache of a live process, at most
 
 
+def _business_env(value):
+    """MT_BUSINESS: "1" is business use; unset, empty or "0" is personal use. Any other value is business use too, with a
+    warning: a licence switch that is mistyped ("true", "yes") must not let NLLB-200 run."""
+    if value is None or value.strip() in ("", "0"):
+        return False
+    if value.strip() != "1":
+        print(f"MT_BUSINESS={value!r} is not 1 or 0: taken as business use (only 0, empty or unset is personal use)", file=sys.stderr)
+    return True
+
+
+# Business use (MT_BUSINESS=1, or --business on a command; the Mac app sets the variable while its "Business use" tick is
+# on): NLLB-200, whose licence is non-commercial, is never downloaded, loaded or run, by any path. Offline translation is
+# then Hy-MT3's or TranslateGemma's alone (a line in a language the model lacks stays untranslated, with a note); Claude
+# and the transcription are unchanged. Personal use (off) is as before.
+BUSINESS = _business_env(os.environ.get("MT_BUSINESS"))
+NLLB_NOT_USED = ("NLLB-200 is not used in business use (MT_BUSINESS=1 or --business): its licence, CC-BY-NC 4.0, is "
+                 "non-commercial")
+NLLB_REFUSED = NLLB_NOT_USED + (". Translate with Claude (leave out --offline) or, on Apple silicon, with --translator hy "
+                                "or --translator gemma.")
+
+
+class BusinessUseError(RuntimeError):
+    """NLLB-200 was asked for in business use: refused, never a fallback."""
+
+
+def business_use():
+    """Whether this run is business use (MT_BUSINESS=1 or --business). Read when called (--business sets BUSINESS in
+    main(), the tests with monkeypatch)."""
+    return BUSINESS
+
+
+def no_nllb_in_business_use():
+    """The last guard before NLLB-200 is downloaded or loaded (get_nllb, _load_nllb, fetch_model): in business use it
+    raises. Every path that would reach NLLB is stopped before with its own refusal or note; this one catches a path
+    that was missed, so that it fails instead of running NLLB."""
+    if business_use():
+        raise BusinessUseError(NLLB_REFUSED)
+
+
+def refuse_business(text):
+    """A refusal of business use before any work starts: "error: <text>" on stderr, exit code 2."""
+    print(f"error: {text}", file=sys.stderr, flush=True)
+    sys.exit(2)
+
+
 # One event line at a time on stdout: the live worker's thread and the main thread both send events, and print() writes
 # a line and its newline separately, so two of them at once could glue ('@@CLEAR@@LEVEL\t0.25', which the app reads as
 # text and loses the CLEAR). ev() writes the whole line in one write(), which is what fixes that on CPython's own stdout;
@@ -1881,8 +1926,8 @@ class Checkpoint:
                         rec = json.loads(raw)
                         if Checkpoint.is_failure(rec["lines"]):
                             done.pop(rec["i"], None)   # a chunk the model choked on is tried again, not counted as done
-                        else:
-                            done[rec["i"]] = rec["lines"]
+                        else:                          # business use: without what NLLB-200 translated in an earlier run
+                            done[rec["i"]] = without_nllb_translations(rec["lines"])
                     except Exception:
                         pass                           # a record cut short by the crash
             chunks = [tuple(c) for c in meta["chunks"]]
@@ -2829,6 +2874,13 @@ class LiveTranslator:
         if total and total < (12 if TRANSLATOR == "hy" else 16) * 2**30:   # the thresholds of preflight's advice
             self.low_memory = total
         self.use_llm = offline_llm(self.targets, self.offline) and not self.low_memory
+        # Business use: NLLB never translates live. Where it would take the whole live translation (a low-memory Mac;
+        # NLLB as the translator, which _need_key refuses before) the live translation is off from the start and the
+        # final pass translates; the lines of a language the model lacks are left out of the queue (enqueue).
+        self.business_off = bool(self.targets and self.offline and not self.use_llm and business_use())
+        self.business_told = False
+        if self.business_off:
+            self.off = True
         if self.targets and not self.offline:          # Claude: nothing to load
             self.models_here.set()
             self.prepared.set()
@@ -2836,15 +2888,20 @@ class LiveTranslator:
             self.state = "ready"
 
     # ---- the model ----
+    def _gpu_model(self):
+        """Whether the translator named in telemetry is TranslateGemma or Hy-MT3 (also when business use has turned the
+        live translation off, NLLB is not named)."""
+        return self.use_llm or (self.business_off and llm_on())
+
     def model_name(self):
-        return CLAUDE if not self.offline else llm_repo() if self.use_llm else NLLB
+        return CLAUDE if not self.offline else llm_repo() if self._gpu_model() else NLLB
 
     def set_state(self, state, **fields):
         changed = state != self.state
         self.state = state
         if changed or fields:
             stat("model", role="translator", name=self.model_name(),
-                 engine="api" if not self.offline else "mlx" if self.use_llm else "ct2", state=state, **fields)
+                 engine="api" if not self.offline else "mlx" if self._gpu_model() else "ct2", state=state, **fields)
         if changed:
             self.queue_stat(force=True)
 
@@ -2857,6 +2914,17 @@ class LiveTranslator:
             return
         if not self.offline:
             self.set_state("ready")
+            return
+        if self.business_off:                          # nothing is fetched or loaded live (see __init__)
+            if self.low_memory:
+                print(f"On this {self.low_memory // 2**30} GB Mac the live translation is off: NLLB-200, which translates "
+                      f"live on a Mac this small, is not used in business use; {llm_label()} translates at the end",
+                      file=sys.stderr)
+            else:
+                print(f"Live translation is off: {NLLB_NOT_USED}", file=sys.stderr)
+            stat("model", role="translator", name=self.model_name(), engine="mlx" if self._gpu_model() else "ct2", state="off")
+            self.models_here.set()
+            self.prepared.set()
             return
         if self.low_memory:
             print(f"On this {self.low_memory // 2**30} GB Mac the live translation uses NLLB; {llm_label()} translates at "
@@ -3048,7 +3116,13 @@ class LiveTranslator:
                 else:
                     rest.append(line)
             if rest:
-                if self.use_llm and _NLLB_FAILED:      # NLLB could not be loaded beside the model: those wait for the end
+                if self.offline and business_use():    # NLLB-200 is not used in business use: no NLLB job, live or later
+                    self.skip_lines([(l, [target]) for l in rest], "business")
+                    if not self.business_told:
+                        self.business_told = True
+                        print(f"The lines {llm_label()} does not cover are not translated, live or at the end: NLLB-200 is "
+                              "not used in business use", file=sys.stderr)
+                elif self.use_llm and _NLLB_FAILED:    # NLLB could not be loaded beside the model: those wait for the end
                     self.skip_lines([(l, [target]) for l in rest], "off")
                 else:
                     jobs.append(_Job("nllb" if self.offline else "claude", target, rest, track, i, self._seq(), now))
@@ -3104,7 +3178,8 @@ class LiveTranslator:
             del self.chunks[key]
 
     def skip_lines(self, items, reason, jobs=()):
-        """Lines left to the final pass: each sent once with tr_skip (event only), and one @@STAT trskip. A line withdrawn
+        """Lines left to the final pass: each sent once with tr_skip (event only), and one @@STAT trskip; its total counts
+        only those the final pass translates (not reason "business", whose lines it keeps in the original). A line withdrawn
         from the window since it was queued (made_up: an outro said again and again, then @@CLEAR) is not sent again: the
         final pass leaves it out too."""
         merged = {}
@@ -3115,7 +3190,8 @@ class LiveTranslator:
             merged[id(line)][1].extend(t for t in targets if t not in merged[id(line)][1])
         if not merged:
             return
-        self.skipped += len(merged)
+        if reason != "business":                   # those are not translated at the end either: kept in the original
+            self.skipped += len(merged)
         if EVENTS:
             for line, targets in merged.values():
                 ev("LINE", json.dumps(dict(line, live=True, tr_skip=targets), ensure_ascii=False))
@@ -4405,6 +4481,8 @@ def _nllb_weights_here(path):
 def fetch_model(repo, size, stage=True):
     """The model in the local cache, downloaded once when it is not; raises when it cannot be fetched. `stage` says so as
     a stage of the job; during a recording it is a plain line (a stage would end the window's Recording panel)."""
+    if repo == NLLB:
+        no_nllb_in_business_use()
     if repo == HY_DEFAULT and HY == HY_DEFAULT:
         fetch_hy(stage)                              # also when present: its files are checked before a long job
         return
@@ -4440,17 +4518,19 @@ def with_download_stage(text, repos, fn):
 
 def translation_models(targets, offline):
     """(repo, size) of the local models a translation into `targets` needs: TranslateGemma or Hy-MT3 when it is chosen
-    and a target is one of its languages; NLLB in every case (beside either, for the lines in a language it lacks)."""
+    and a target is one of its languages; NLLB in every case (beside either, for the lines in a language it lacks),
+    except in business use, where NLLB is never fetched."""
     if not offline or not targets:
         return []
     models = [(llm_repo(), llm_size())] if llm_on() and any(llm_code(t) for t in targets) else []
-    return models + [(NLLB, "about 1.4 GB")]
+    return models + ([] if business_use() else [(NLLB, "about 1.4 GB")])
 
 
 def get_nllb(keep_engine=False):
     """The local translation model (downloaded once, about 1.4 GB, then used without internet) and its tokenizer. The
     speech model is let go first to make room, unless keep_engine: a live translation runs beside the recording's
-    transcription and needs both (about 3 GB together)."""
+    transcription and needs both (about 3 GB together). In business use it raises (no_nllb_in_business_use)."""
+    no_nllb_in_business_use()
     if not keep_engine:
         release_engine()                               # the speech model is not needed any more: make room
     return _load_nllb()
@@ -4458,6 +4538,7 @@ def get_nllb(keep_engine=False):
 
 @functools.lru_cache(maxsize=1)
 def _load_nllb():
+    no_nllb_in_business_use()                          # raised, so not cached: a later personal-use call loads it
     ctranslate2 = import_ctranslate2()
     from huggingface_hub import snapshot_download
     from tokenizers import Tokenizer
@@ -4490,7 +4571,7 @@ def _load_nllb():
 # ---------- TranslateGemma: the second offline translator (Apple silicon, through mlx-lm) ----------
 # Google's TranslateGemma 12B (January 2026, Gemma 3 based), 4-bit for MLX: 6.8 GB at peak and 17.6-19.1 tokens/s on
 # an Apple M5 with 24 GB, measured with five meeting sentences (ru/de/en, 1.5-2.4 s each, all five right; NLLB got four).
-# Its licence (Gemma Terms of Use) allows commercial use. MT_GEMMA_MODEL names another MLX copy (the 4B or the 27B).
+# Its licence (Gemma Terms of Use) has no non-commercial clause; it brings in Google's Prohibited Use Policy. MT_GEMMA_MODEL names another MLX copy (the 4B or the 27B).
 # The languages it was evaluated on: the 55 of WMT24++ (google/wmt24pp, English to each), 51 distinct languages with
 # English. Its template knows 541 codes, but a line goes to it only when both its language and the target are among
 # these 51; any other line goes to NLLB. Codes as Whisper writes them (Filipino is Whisper's "tl").
@@ -4515,14 +4596,20 @@ def gemma_code(name):
     return code if code in GEMMA_LANGS else None
 
 
+def apple_silicon():
+    """A Mac with Apple silicon (where TranslateGemma and Hy-MT3 can run)."""
+    import platform
+
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
 def mlx_lm_available():
     """Apple silicon with the mlx-lm package installed: TranslateGemma and Hy-MT3 need it (the app's Apple-GPU setup step
     installs it). Looked up without importing it: mlx-lm makes its generation stream when it is imported (see
     _thread_stream)."""
     import importlib.util
-    import platform
 
-    if sys.platform != "darwin" or platform.machine() != "arm64":
+    if not apple_silicon():
         return False
     try:
         return importlib.util.find_spec("mlx_lm") is not None
@@ -5132,10 +5219,39 @@ def llm_translate(items, tgt, keep_engine=False, stats=None):
 
 def line_translator(lang, target, offline, source=None):
     """Which model translates a line into `target`: "claude", NLLB, TranslateGemma or Hy-MT3 (which give a line outside
-    their languages to NLLB). A live translation is reused at the end only when the same model made it."""
+    their languages to NLLB). A live translation is reused at the end only when the same model made it. In business use
+    a line that would go to NLLB has none (None): no translation NLLB made is reused then either."""
     if not offline:
         return "claude"
-    return llm_repo() if llm_on() and llm_pair(lang, target, source) else NLLB
+    if llm_on() and llm_pair(lang, target, source):
+        return llm_repo()
+    return None if business_use() else NLLB
+
+
+def languages_named(lines, source=None):
+    """The languages of `lines` as words for a note ("Yoruba, Bosnian"): Whisper's English name, else the tag as it is;
+    a line without a tag (and no --from) is "untagged: give the language with --from". Each once, in order."""
+    names = []
+    for l in lines:
+        tag = l.get("lang") or source
+        alias = (WHISPER_NAMES.get(whisper_code(tag) if tag else None) or "").split("|")[0]
+        name = alias.title() if alias else tag or "untagged: give the language with --from"
+        if name not in names:
+            names.append(name)
+    return ", ".join(names)
+
+
+def business_target_problem(targets):
+    """Business use: the refusal (without "error: ") of offline targets the chosen model cannot produce, which NLLB-200
+    would have taken (_need_key stops first, as in personal use, on a name no offline translator knows); None when it
+    produces every one."""
+    lacking = [t for t in targets if not llm_code(t)]
+    if not lacking:
+        return None
+    other, other_code = ("gemma", gemma_code) if TRANSLATOR == "hy" else ("hy", hy_code)
+    also = f" or with --translator {other}" if all(other_code(t) for t in lacking) else ""   # mlx-lm is here (_need_key)
+    return (f"{llm_outside()} {', '.join(lacking)}, and {NLLB_NOT_USED}. Translate into "
+            f"{'it' if len(lacking) == 1 else 'them'} with Claude (leave out --offline){also}.")
 
 
 SENTENCE_END =re.compile(r"(?<=[.!?\u2026])\s+|(?<=[\u3002\uff01\uff1f])")      # . ! ? ... and CJK 。！？
@@ -5332,16 +5448,42 @@ def claude_translate(client, target, texts):
     return got, not cut_off and all(str(n) in got for n in range(len(texts)))
 
 
+def tr_made_by(line, target):
+    """The model that made a live line's `tr[target]`: `tr_by` (Claude, NLLB, TranslateGemma or Hy-MT3), or before
+    1.10.0's TranslateGemma `tr_offline` alone."""
+    return (line.get("tr_by") or {}).get(target) or (NLLB if line.get("tr_offline") else "claude")
+
+
+def without_nllb_translations(lines):
+    """Business use: the lines without the translations NLLB-200 made (tr_made_by), which a live run of personal use kept
+    in its checkpoint; a run that goes on from it neither shows them (@@LINE) nor keeps them (transcript.json). The other
+    translations stay. Personal use: the lines as they are."""
+    if not business_use():
+        return lines
+    out = []
+    for line in lines:
+        tr = line.get("tr") or {}
+        nllb = {t for t in tr if tr_made_by(line, t) == NLLB}
+        if not nllb:
+            out.append(line)
+            continue
+        kept = {t: v for t, v in tr.items() if t not in nllb}
+        clean = {k: v for k, v in line.items() if k not in ("tr", "tr_by", "tr_of", "tr_offline")}
+        if kept:                                       # each kept one's model named, as tr_offline (all NLLB's) goes
+            clean.update(tr=kept, tr_by={t: tr_made_by(line, t) for t in kept})
+            if "tr_of" in line:
+                clean["tr_of"] = line["tr_of"]
+        out.append(clean)
+    return out
+
+
 def translated_live(lines, target, offline, source=None):
     """{line index: text} of the lines a live run translated into `target` with the model the final pass would use for
-    them (`tr_by`: Claude, NLLB, TranslateGemma or Hy-MT3; before 1.10.0's TranslateGemma, `tr_offline` alone) and whose
-    text is still the one translated (`tr_of`): a line the final pass changed (echo trimmed, decoded again) is translated
-    anew."""
-    def made_by(l):
-        return (l.get("tr_by") or {}).get(target) or (NLLB if l.get("tr_offline") else "claude")
+    them (tr_made_by) and whose text is still the one translated (`tr_of`): a line the final pass changed (echo trimmed,
+    decoded again) is translated anew."""
     return {i: l["tr"][target] for i, l in enumerate(lines)
             if "text" in l and target in (l.get("tr") or {}) and l.get("tr_of") == l["text"]
-            and made_by(l) == line_translator(l.get("lang"), target, offline, source)}
+            and tr_made_by(l, target) == line_translator(l.get("lang"), target, offline, source)}
 
 
 def _llm_log(checkpoint, tgt, lines):
@@ -5358,9 +5500,12 @@ def translate_llm_doc(doc, target, source=None, checkpoint=None, live=None):
     """Every line with TranslateGemma or Hy-MT3 (the chosen one), one line per request; a line already in the target
     stays as it is; a line of a language outside the model's (or untagged without --from) goes to NLLB, which the note
     counts. With a checkpoint folder each translated line is written down, so a run cut short goes on where it stopped.
-    `live` holds the lines the model translated live ({line index: text})."""
+    `live` holds the lines the model translated live ({line index: text}). In business use NLLB takes nothing: those
+    lines are kept in the original, and the note says which languages and why."""
     lines, live = doc["lines"], dict(live or {})
     tgt = llm_code(target)
+    if not tgt and business_use():                    # refused before any work (_need_key); a path that missed it fails
+        raise BusinessUseError(business_target_problem([target]))
     if not tgt:                                       # a target outside the model's languages: all of it is NLLB's
         note(f"{target} is not among {llm_label()}'s languages: NLLB translates it")
         return translate_offline(doc, target, source, checkpoint, live=live) if live else translate_offline(doc, target, source, checkpoint)
@@ -5430,14 +5575,19 @@ def translate_llm_doc(doc, target, source=None, checkpoint=None, live=None):
             handle.close()
     spoken = sum(1 for l in lines if "text" in l)
     rest = spoken - len(done)
+    business = business_use()
+    names = languages_named([l for i, l in enumerate(lines) if "text" in l and i not in done], source) if rest and business else ""
     if rest and not (todo or reused or live or same):  # not "Translated 0 line(s) … with Hy-MT3"
-        note(f"None of the {rest} line(s) is in one of {llm_label()}'s languages: NLLB translates them into {target}")
+        note(f"None of the {rest} line(s) is in one of {llm_label()}'s languages ({names}): they are kept in the original, "
+             "as NLLB-200 is not used in business use" if business else
+             f"None of the {rest} line(s) is in one of {llm_label()}'s languages: NLLB translates them into {target}")
     else:
         note(f"Translated {len(todo) + reused} line(s) into {target} with {llm_label()}"
              + (f"; {len(live)} translated live" if live else "") + (f"; {same} already in {target}" if same else "")
-             + (f"; {rest} in a language {llm_outside()} go to NLLB" if rest else "")
+             + ((f"; {rest} line(s) in a language {llm_outside()} ({names}) are kept in the original: NLLB-200 is not "
+                 "used in business use" if business else f"; {rest} in a language {llm_outside()} go to NLLB") if rest else "")
              + (f"; {cut} line(s) ran to the token limit and may be cut short or repeat" if cut else ""))
-    if not rest:
+    if not rest or business:                          # business use: the lines NLLB would take stay in the original
         return [done.get(i, l.get("text")) for i, l in enumerate(lines)]
     let_llm_go()                                      # room for NLLB; also a model the live worker handed on and nobody used
     try:
@@ -5452,9 +5602,11 @@ def translate_llm_doc(doc, target, source=None, checkpoint=None, live=None):
 
 def translate(doc, target, offline=False, source=None, checkpoint=None):
     """The target's text for every line (None for a note), cached in the doc by language code and model. A line
-    translated live (`tr` on the line, made the same way) is not translated again."""
+    translated live (`tr` on the line, made the same way) is not translated again. In business use a translation by
+    TranslateGemma or Hy-MT3 has a key of its own: one made in personal use may hold NLLB's lines, and one made in business
+    use keeps some lines in the original."""
     if offline and llm_on():
-        key = f"{llm_code(target) or nllb_code(target) or target} [{llm_repo()}]"
+        key = f"{llm_code(target) or nllb_code(target) or target} [{llm_repo()}]" + (" business" if business_use() else "")
     else:
         key = f"{nllb_code(target) or target} [{NLLB}]" if offline else target
     cached = doc["translations"].get(key)
@@ -5558,7 +5710,7 @@ def translate_texts(lines, target, offline=False, source=None):
     line that got none: offline with the local model (a line already in the target stays as it is; one of a language
     the model does not have gets None, so the final pass counts it in its note), else one request to Claude (a line
     missing from the reply, or cut off at its end, gets None, so the final pass sends it again). With --translator
-    gemma or hy, the lines that model covers go to it and the others to NLLB."""
+    gemma or hy, the lines that model covers go to it and the others to NLLB (in business use to nothing: None)."""
     if offline and llm_on():
         out = [None] * len(lines)
         todo, rest = [], []
@@ -5576,7 +5728,7 @@ def translate_texts(lines, target, offline=False, source=None):
             out[i] = text
         if cut:
             print(f"{cut} line(s) ran to the token limit and may be cut short or repeat", file=sys.stderr)
-        if rest and not _NLLB_FAILED:                # the lines outside the model's languages: NLLB, beside it
+        if rest and not _NLLB_FAILED and not business_use():   # the lines outside the model's languages: NLLB, beside it
             try:
                 for i, text in zip(rest, _nllb_texts([lines[i] for i in rest], target, source)):
                     out[i] = text
@@ -5767,8 +5919,10 @@ def write_outputs(doc, out_dir, stem, targets, transcript=True, protect=None, of
         if EVENTS:                                   # the window shows the translation beside each line, as it does live
             for i, (line, text) in enumerate(zip(doc["lines"], texts)):
                 if "text" in line and text is not None:
-                    if i not in shown:               # the live ones of this text, not those of an older text
-                        shown[i] = dict(line.get("tr") or {}) if line.get("tr_of") == line["text"] else {}
+                    if i not in shown:               # the live ones of this text, not those of an older text; in
+                        kept = (line.get("tr") or {}) if line.get("tr_of") == line["text"] else {}   # business use
+                        shown[i] = {t: v for t, v in kept.items()                    # not what NLLB made before
+                                    if not (business_use() and tr_made_by(line, t) == NLLB)}
                     shown[i][lang] = text            # with the targets of this job before it
                     ev("LINE", json.dumps(dict(line, tr=shown[i], tr_of=line["text"]), ensure_ascii=False))
     return paths
@@ -5783,14 +5937,36 @@ def show(d, target, offline=False):
 
 
 def _need_key(targets, offline=False):
-    """Fail at once, before a long transcription, when the translation cannot work."""
+    """Fail at once, before a long transcription, when the translation cannot work. In business use an offline
+    translation that would need NLLB-200 is refused here (exit code 2): NLLB as the translator, TranslateGemma or Hy-MT3
+    where they cannot run, and a target the chosen model cannot produce."""
     global TRANSLATOR
+    if offline and targets and business_use():
+        if not llm_on():
+            refuse_business(NLLB_REFUSED)
+        if not mlx_lm_available():
+            what = ("the mlx-lm package is missing: pip install -r requirements-mlx.txt, or in the app Set Up Speech Engine "
+                    "Again… if its Apple-GPU step failed") if apple_silicon() else "it runs on Apple silicon only"
+            refuse_business(f"{llm_label()} is not available here ({what}), and {NLLB_NOT_USED}. Translate with Claude "
+                            "(leave out --offline).")
     if offline and targets and llm_on() and not mlx_lm_available():
         # A recording must not be refused over the translation: NLLB translates instead, and the note says why.
         note(f"{llm_label()} is not available here (it needs Apple silicon and the mlx-lm package: pip install -r "
              "requirements-mlx.txt, or in the app Set Up Speech Engine Again… if its Apple-GPU step failed); NLLB translates instead")
         TRANSLATOR = "nllb"
-    if offline:
+    if offline and business_use():
+        # Business use: the model's own table (llm_code, which reads mt.py's language-name tables, NLLB's names among them)
+        # decides every target; NLLB's files and tokenizer are never read. A name only the model knows (TranslateGemma's
+        # Flemish) is taken. A name no offline translator knows (a typo, Latin) stops as in personal use; one only NLLB-200
+        # would have taken is the business refusal (exit 2).
+        unknown = [t for t in targets if not llm_code(t) and not nllb_code(t)]
+        if unknown:
+            sys.exit(f"Offline translation does not know {', '.join(map(repr, unknown))}. Use a name or code such as "
+                     f"English, ru or Brazilian Portuguese. Nothing was started.")
+        problem = business_target_problem(targets) if targets else None
+        if problem:                                  # a whole target NLLB would have taken: refused, not left untranslated
+            refuse_business(problem)
+    elif offline:
         unknown = [t for t in targets if not nllb_code(t)]
         raw = [nllb_code(t) for t in targets if nllb_code(t) and nllb_code(t) not in NLLB_LANGS]
         if raw:
@@ -6076,13 +6252,14 @@ def preflight(hours=0.0, tracks=1, offline_targets=(), fetch=True):
                 print(f"The translation model could not be fetched now ({why}); it is tried again when the "
                       "translation starts, and the transcript is written first either way", file=sys.stderr)
     total = total_memory()
+    smaller = "" if business_use() else ", and --translator nllb needs 1.4 GB"     # not offered in business use
     if total and total < 16 * 2**30 and offline_targets and TRANSLATOR == "gemma":
         print(f"This computer has {total // 2**30} GB of memory: TranslateGemma needs about 7 GB (8.5 GB beside the speech "
-              "model while recording); with less than 16 GB the Mac may slow down, and --translator nllb needs 1.4 GB", file=sys.stderr)
+              f"model while recording); with less than 16 GB the Mac may slow down{smaller}", file=sys.stderr)
     # 12 GB for Hy-MT3: about 6 GB with the speech model is three quarters of an 8 GB Mac and well inside 16 GB (estimates).
     if total and total < 12 * 2**30 and offline_targets and TRANSLATOR == "hy":
         print(f"This computer has {total // 2**30} GB of memory: Hy-MT3 needs about 4.5 GB (about 6 GB beside the speech model "
-              "while recording; estimates); with less than 12 GB the Mac may slow down, and --translator nllb needs 1.4 GB",
+              f"while recording; estimates); with less than 12 GB the Mac may slow down{smaller}",
               file=sys.stderr)
     if total and total < 12 * 2**30 and hours >= 2:
         # Advice about the machine, not about the recording: a plain line (the app's log), not a note, which the app would
@@ -6130,6 +6307,7 @@ def utf8_streams():
 
 def main():
     global TRANSLATOR                                    # --translator chooses the offline translator for this run
+    global BUSINESS                                      # --business: business use for this run (as MT_BUSINESS=1)
     utf8_streams()
     import signal
     if hasattr(signal, "SIGUSR1"):
@@ -6143,12 +6321,19 @@ def main():
     note_arg = dict(action="append", metavar="TEXT", default=[], dest="notes",
                     help="a note to put at the top of the transcript (repeatable): what the app knows about the recording")
     offline = dict(action="store_true", help="translate on this computer instead of with Claude (no API key; "
-                   "the first time it downloads a 1.4 GB model; quality is below Claude's)")
+                   "with NLLB, the default translator, the first time it downloads a 1.4 GB model; in business use only "
+                   "--translator hy or gemma; quality is below Claude's)")
     translator_arg = dict(choices=["nllb", "gemma", "hy"], default=None,
-                          help="the offline translator: nllb (default; 1.4 GB, about 200 languages, CPU), gemma "
+                          help="the offline translator: nllb (default; 1.4 GB, about 200 languages, CPU; non-commercial "
+                               "licence, refused in business use), gemma "
                                "(TranslateGemma 12B: Apple silicon and mlx-lm, 7 GB, 51 languages) or hy (Hy-MT3 7B: "
                                "Apple silicon and mlx-lm, 4.2 GB, 102 languages); lines outside gemma's or hy's languages "
-                               "go to nllb")
+                               "go to nllb, or in business use stay untranslated, with a note")
+    business_arg = dict(action="store_true",
+                        help="business use (as MT_BUSINESS=1): NLLB-200, whose licence (CC-BY-NC 4.0) is non-commercial, "
+                             "is never downloaded, loaded or run; offline translation then needs --translator hy or gemma "
+                             "(Apple silicon), and a line in a language that model lacks stays untranslated, with a note; "
+                             "Claude and the transcription are unchanged")
     r = sub.add_parser("record", help="record from the microphone, then transcribe")
     r.add_argument("--name", help="a short name for the recording (becomes part of the folder and file names)")
     r.add_argument("--hours", type=float, default=4, help=f"stop by itself after this much recorded audio (default 4, at most {MAX_HOURS}; "
@@ -6181,7 +6366,7 @@ def main():
     r.add_argument("--out", help="folder for the text files (default: the recording's folder in data/, or with MT_OUT set a "
                    "subfolder of that folder named after the hour the recording began, yy-mm-dd hh, holding the audio too)")
     r.add_argument("--to", **to), r.add_argument("--offline", **offline), r.add_argument("--note", **note_arg)
-    r.add_argument("--translator", **translator_arg)
+    r.add_argument("--translator", **translator_arg), r.add_argument("--business", **business_arg)
     c = sub.add_parser("call", help="transcribe a call from two recordings: your microphone and the other side (system audio)")
     c.add_argument("mic", help="the microphone recording")
     c.add_argument("system", help="the recording of what the computer played")
@@ -6196,7 +6381,7 @@ def main():
     c.add_argument("--speakers", **speakers_arg)
     c.add_argument("--diarizer", **diarizer_arg)
     c.add_argument("--to", **to), c.add_argument("--offline", **offline), c.add_argument("--note", **note_arg)
-    c.add_argument("--translator", **translator_arg)
+    c.add_argument("--translator", **translator_arg), c.add_argument("--business", **business_arg)
     t = sub.add_parser("transcribe", help="transcribe audio (or video) files into text files")
     t.add_argument("files", nargs="+", help="audio or video files: mp3, m4a, wav, flac, ogg, opus, mp4, mov, mkv, webm, avi ... (a video's sound is used)")
     t.add_argument("--out", help="folder for the text files (default: next to each audio file)")
@@ -6208,18 +6393,18 @@ def main():
     t.add_argument("--diarizer", **diarizer_arg)
     t.add_argument("--track", type=int, help="audio track of a video with several (0 = first, the default)")
     t.add_argument("--to", **to), t.add_argument("--offline", **offline), t.add_argument("--note", **note_arg)
-    t.add_argument("--translator", **translator_arg)
+    t.add_argument("--translator", **translator_arg), t.add_argument("--business", **business_arg)
     x = sub.add_parser("translate", help="translate transcript text files (the output of transcribe, or any text)")
     x.add_argument("files", nargs="+")
     x.add_argument("--out", help="folder for the translations (default: next to each file)")
     x.add_argument("--to", **{**to, "required": True}), x.add_argument("--offline", **offline)
-    x.add_argument("--translator", **translator_arg)
+    x.add_argument("--translator", **translator_arg), x.add_argument("--business", **business_arg)
     x.add_argument("--from", dest="source", metavar="LANGUAGE",
                    help="language of lines that carry no [time] [lang] tag (needed with --offline for plain text)")
     s = sub.add_parser("show", help="print a stored transcript, optionally translated")
     s.add_argument("id", nargs="?", help="transcript id (default: latest)")
     s.add_argument("--to", metavar="LANGUAGE", help="e.g. English, Russian, Spanish"), s.add_argument("--offline", **offline)
-    s.add_argument("--translator", **translator_arg)
+    s.add_argument("--translator", **translator_arg), s.add_argument("--business", **business_arg)
     fo = sub.add_parser("follow", help="transcribe one or two WAV files while they are still being written (the app's calls)")
     fo.add_argument("files", nargs="+", help="mic.wav [system.wav]")
     fo.add_argument("--into", metavar="FOLDER", required=True, help="the data folder of the recording")
@@ -6228,8 +6413,9 @@ def main():
     fo.add_argument("--me", default="You"), fo.add_argument("--them", default="Them")
     fo.add_argument("--to", **{**to, "help": "also translate every line live, into this language (repeat for several)"})
     fo.add_argument("--offline", **offline)
-    fo.add_argument("--translator", **translator_arg)
-    sub.add_parser("prepare", help="check ffmpeg and download the speech model (once, before first use)")
+    fo.add_argument("--translator", **translator_arg), fo.add_argument("--business", **business_arg)
+    pr = sub.add_parser("prepare", help="check ffmpeg and download the speech model (once, before first use)")
+    pr.add_argument("--business", **business_arg)           # prepare fetches no translation model, NLLB-200 least of all
     rn = sub.add_parser("rename", help="name the speakers of a stored meeting: rename <id|folder> \"Speaker 1=Anna\" ...")
     rn.add_argument("id", help="a data id or folder with transcript.json")
     rn.add_argument("names", nargs="+", metavar="LABEL=NAME", help="\"Speaker 1=Anna\" (or \"Them 2=Boris\" for a call)")
@@ -6238,6 +6424,8 @@ def main():
     a = p.parse_args()
     if getattr(a, "translator", None):
         TRANSLATOR = a.translator
+    if getattr(a, "business", False):
+        BUSINESS = True
     if a.cmd in ("prepare", "show", *LONG_COMMANDS):
         compute_device()                                 # an unknown MT_DEVICE stops here, before anything long starts
     if control_wanted() and a.cmd in LONG_COMMANDS:

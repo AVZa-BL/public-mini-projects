@@ -144,11 +144,25 @@ enum OfflineTranslator: String, CaseIterable, Identifiable {
         return appleSilicon ? .hy : .nllb
     }
 
-    var hint: String {
+    var hint: String { return hint(business: false) }
+
+    /// In business use (BusinessUse) NLLB-200 takes over nothing: what Hy-MT3 or TranslateGemma cannot translate is left
+    /// untranslated with a note (mt.py), and a Mac where they cannot run at all gets no offline translation (the window
+    /// shows BusinessUse.noOfflineTranslator instead of this hint).
+    func hint(business: Bool) -> String {
+        let fallback = business
+            ? " If it cannot run later (it does not load, or memory runs short while recording), the translation is left to the end or left out, with a note; NLLB-200 does not take over."
+            : " If it is not installed (the setup's Apple-GPU step failed), NLLB translates and a note says so."
         switch self {
-        case .hy: return "Tencent's Hy-MT3 7B on the Apple GPU: 102 languages (a line in one it lacks, such as Bosnian or Yoruba, goes to NLLB, which is fetched too). The first use downloads it (about 4.2 GB: a 4-bit copy converted by NetProjects from Tencent's weights, checked against its SHA-256); a recording does not wait for that: its live translation starts once the download is done. It needs about 4.5 GB of memory, about 6 GB beside the speech model while recording (estimates, not yet measured), so 16 GB is comfortable and 8 GB is tight. Its quality figures come from Tencent only; there is no independent evaluation yet. Its licence (Apache-2.0) allows commercial use. If it is not installed (the setup's Apple-GPU step failed), NLLB translates and a note says so."
+        case .hy: return "Tencent's Hy-MT3 7B on the Apple GPU: 102 languages (a line in one it lacks, such as Bosnian or Yoruba, "
+            + (business ? "is left untranslated, and a note says so: NLLB-200 is not used in business use)." : "goes to NLLB, which is fetched too).")
+            + " The first use downloads it (about 4.2 GB: a 4-bit copy converted by NetProjects from Tencent's weights, checked against its SHA-256); a recording does not wait for that: its live translation starts once the download is done. It needs about 4.5 GB of memory, about 6 GB beside the speech model while recording (estimates, not yet measured), so 16 GB is comfortable and 8 GB is tight. Its quality figures come from Tencent only; there is no independent evaluation yet. Its licence (Apache-2.0) allows commercial use."
+            + fallback
         case .nllb: return "Meta's NLLB-200 on this Mac's CPU: about 200 languages, the first translation downloads it (about 1.4 GB). Less accurate than Claude, and its licence is non-commercial."
-        case .gemma: return "Google's TranslateGemma 12B on the Apple GPU: 51 languages (the others go to NLLB, which is fetched too). The first use downloads it (about 7 GB); a recording does not wait for that: its live translation starts once the download is done. It needs about 7 GB of memory, 8.5 GB beside the speech model while recording, so 16 GB or more. Measured on an Apple M5 with 24 GB: 1.5–2.4 s per sentence, all five test sentences right where NLLB got four. Its licence (Gemma Terms of Use) allows commercial use. If it is not installed (the setup's Apple-GPU step failed), NLLB translates and a note says so."
+        case .gemma: return "Google's TranslateGemma 12B on the Apple GPU: 51 languages "
+            + (business ? "(a line in another is left untranslated, and a note says so: NLLB-200 is not used in business use)." : "(the others go to NLLB, which is fetched too).")
+            + " The first use downloads it (about 7 GB); a recording does not wait for that: its live translation starts once the download is done. It needs about 7 GB of memory, 8.5 GB beside the speech model while recording, so 16 GB or more. Measured on an Apple M5 with 24 GB: 1.5–2.4 s per sentence, all five test sentences right where NLLB got four. Its licence (Gemma Terms of Use) has no non-commercial clause; its use is bound by Google's Prohibited Use Policy."
+            + fallback
         }
     }
 }
@@ -173,6 +187,7 @@ struct JobSettings: Equatable {
     var targets: [String] = []
     var offline = false          // translate on this Mac with the local model instead of with Claude
     var translator = OfflineTranslator.nllb   // which local model: NLLB-200, Hy-MT3 7B or TranslateGemma 12B (both on the Apple GPU)
+    var business = false         // business use (BusinessUse): MT_BUSINESS=1 for mt.py, and NLLB-200 is never passed
     var spoken: [String] = []    // languages spoken in the audio: none = detect any, one = forced, several = detect among them
     var granularity: Granularity = .auto
     var track = ""               // audio track of a video, empty = the first
@@ -207,6 +222,8 @@ struct JobSettings: Equatable {
         merged.microphone = microphone
         merged.microphoneName = microphoneName
         merged.output = output
+        // Business use at Start stays on for the final pass (the window locks the tick while anything runs, so the two agree).
+        merged.business = business || merged.business
         return merged
     }
 
@@ -220,6 +237,10 @@ struct JobSettings: Equatable {
             problems.append(mode == .translate ? "Add the transcript files to translate." : "Add audio or video files.")
         }
         if mode == .translate && targets.isEmpty { problems.append("Choose at least one language to translate to.") }
+        // Files, audio or transcripts, are not started untranslated (mt.py refuses them); a meeting is recorded all the same.
+        if mode != .record && offlineBlocked { problems.append(BusinessUse.translateBlocked) }
+        // A recording that only records translates nothing now; it is checked again when it is transcribed.
+        if !(mode == .record && transcribeLater), let problem = unsupportedTargetsProblem { problems.append(problem) }
         if !outputDir.isEmpty && !isDirectory(outputDir) { problems.append("The output folder does not exist.") }
         let t = track.trimmingCharacters(in: .whitespaces)
         if !t.isEmpty && (Int(t) == nil || Int(t)! < 0) { problems.append("The audio track must be a number from 0.") }
@@ -236,8 +257,57 @@ struct JobSettings: Equatable {
     /// Only Claude needs the key; the local model does not.
     var needsAPIKey: Bool { return !targets.isEmpty && !offline }
 
+    /// Offline translation asked for in business use while the offline model is NLLB-200: NLLB-200 is never passed then
+    /// (mt.py would refuse the job, exit 2), so nothing is translated, and Claude is not used instead (the window says so).
+    /// The window gives NLLB-200 in business use only where neither Hy-MT3 nor TranslateGemma can run (OfflineTranslator.forJob).
+    var offlineBlocked: Bool { return business && offline && translator == .nllb && !targets.isEmpty }
+
+    /// The chosen languages the offline model cannot produce in business use, where NLLB-200 does not take them (mt.py
+    /// refuses a job with one, exit 2): Start is blocked (validationProblems), and a recording's final pass, whose languages
+    /// can change while it runs, leaves them out.
+    /// A chosen name the offline menu does not have (typed before 1.10.6, as "yo", or one only Claude translates, as Latin)
+    /// counts too: the window cannot tell whether the model has it, and mt.py would refuse the whole job over it, a live
+    /// recording included.
+    var unsupportedTargets: [String] {
+        guard business && offline && !offlineBlocked else { return [] }
+        let lacking = Set(translator.lacking(targets)), menu = Set(Languages.targetAll)
+        return targets.filter { lacking.contains($0) || !menu.contains($0) }
+    }
+
+    /// What stops a job over unsupportedTargets; nil when nothing does.
+    var unsupportedTargetsProblem: String? {
+        let lacking = unsupportedTargets
+        return lacking.isEmpty ? nil : BusinessUse.unsupportedTargets(lacking, model: translator)
+    }
+
+    /// The note a recording's final pass carries (with the result, not in the transcript) when chosen languages are not
+    /// translated in business use: the window says so before Start, but languages chosen during the recording are taken
+    /// only at Stop (atStop). Nil when every chosen language is translated.
+    var untranslatedNote: String? {
+        if offlineBlocked {
+            return "Not translated into \(BusinessUse.list(targets)): NLLB-200 is not used in business use, and neither Hy-MT3 nor TranslateGemma can run on this Mac."
+        }
+        let (known, offMenu) = BusinessUse.split(unsupportedTargets)
+        var notes: [String] = []
+        if !known.isEmpty {
+            notes.append("Not translated into \(BusinessUse.list(known)): \(translator.name) cannot translate into \(known.count == 1 ? "it" : "them"), and NLLB-200 is not used in business use.")
+        }
+        if !offMenu.isEmpty {
+            notes.append("Not translated: \(BusinessUse.offMenuText(offMenu)).")
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
+
+    /// The languages the job really translates into: the chosen ones, none when offline translation is blocked, and never
+    /// one the offline model cannot produce in business use.
+    var translatedTargets: [String] {
+        if offlineBlocked { return [] }
+        let lacking = unsupportedTargets
+        return lacking.isEmpty ? targets : targets.filter { !lacking.contains($0) }
+    }
+
     /// Whether the recording translates its lines live as well (the targets chosen when it starts, offline or with Claude).
-    var translatesLive: Bool { return live && !transcribeLater && !targets.isEmpty }
+    var translatesLive: Bool { return live && !transcribeLater && !translatedTargets.isEmpty }
 
     /// The output folder when none is chosen: every meeting gets a subfolder there named after the hour it began
     /// (`26-11-22 14`), with the transcript, the translations and the recording (mt.py's MT_OUT).
@@ -248,9 +318,11 @@ struct JobSettings: Equatable {
     /// The folder mt.py's results go to (MT_OUT): the chosen one, else the default.
     var resolvedOutputDir: String { return outputDir.isEmpty ? JobSettings.defaultOutputDir : outputDir }
 
-    /// `--to`, `--offline` and `--translator` for a translation (also the live one).
+    /// `--to`, `--offline` and `--translator` for a translation (also the live one); none when offline translation is
+    /// blocked in business use (so NLLB-200, mt.py's default offline model, is never asked for then).
     private var translationArguments: [String] {
         var args: [String] = []
+        let targets = translatedTargets
         if offline && !targets.isEmpty {
             args.append("--offline")
             if translator != .nllb { args += ["--translator", translator.rawValue] }   // NLLB is mt.py's default
@@ -372,12 +444,13 @@ struct JobSettings: Equatable {
     }
 
     /// `home` is where transcripts are stored (MT_HOME); `apiKey` is passed only when translating; MT_OUT is the output
-    /// folder, in which mt.py makes one subfolder per meeting hour.
+    /// folder, in which mt.py makes one subfolder per meeting hour; MT_BUSINESS=1 in business use.
     func environment(home: String, apiKey: String?, hfToken: String? = nil) -> [String: String] {
         // No tqdm bars from Hugging Face downloads: each "\r" redraw was a publish of the window; the progress comes as
         // @@STAT model events instead.
         var env = ["MT_EVENTS": "1", "MT_HOME": home, "MT_OUT": resolvedOutputDir, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8",
                    "HF_HUB_DISABLE_PROGRESS_BARS": "1"]
+        if business { env[BusinessUse.key] = "1" }
         if needsAPIKey, let key = apiKey, !key.isEmpty { env["ANTHROPIC_API_KEY"] = key }
         if speakers && pyannote, let token = hfToken, !token.isEmpty { env["HF_TOKEN"] = token }
         return env

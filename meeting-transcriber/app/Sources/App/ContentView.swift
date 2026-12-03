@@ -17,6 +17,8 @@ final class Prefs: ObservableObject {
     @Published var themName: String { didSet { UserDefaults.standard.set(themName, forKey: "themName") } }
     @Published var offline: Bool { didSet { UserDefaults.standard.set(offline, forKey: "offline") } }
     @Published var translator: OfflineTranslator { didSet { UserDefaults.standard.set(translator.rawValue, forKey: "translator") } }
+    /// The "Business use" tick (BusinessUse): NLLB-200 is never used. Runner reads the same key for every process it starts.
+    @Published var businessUse: Bool { didSet { UserDefaults.standard.set(businessUse, forKey: "businessUse") } }
     @Published var recordHours: Int { didSet { UserDefaults.standard.set(recordHours, forKey: "recordHours") } }
     @Published var transcribeLater: Bool { didSet { UserDefaults.standard.set(transcribeLater, forKey: "transcribeLater") } }
     @Published var live: Bool { didSet { UserDefaults.standard.set(live, forKey: "live") } }
@@ -49,6 +51,8 @@ final class Prefs: ObservableObject {
     /// Whether a recording runs (the box is then left alone, and looked at again when it ends). Asked of the one Runner
     /// from the start: a window opened again while a recording runs makes a new Prefs, whose first look comes in init.
     var isRecording: () -> Bool = { Runner.shared.isRecording }
+    /// Whether Hy-MT3 and TranslateGemma can run on this Mac (Runner checks the engine for mlx-lm).
+    var gpuTranslators: () -> Bool = { Runner.shared.gpuTranslators }
     private var deviceWatch: AudioObjectPropertyListenerBlock?
     private var defaultOutputWatch: AudioObjectPropertyListenerBlock?
     private var dataSourceWatch: (device: AudioObjectID, block: AudioObjectPropertyListenerBlock)?
@@ -80,6 +84,7 @@ final class Prefs: ObservableObject {
         // Hy-MT3 on Apple silicon for a user who never picked a model; a stored choice is kept. The key is written only by
         // the picker (didSet does not run for this assignment in init), so this default is not stored as a choice.
         translator = OfflineTranslator.initial(stored: d.string(forKey: "translator"), appleSilicon: Runner.machine == "arm64")
+        businessUse = d.bool(forKey: "businessUse")                  // personal use unless chosen otherwise
         let hours = d.integer(forKey: "recordHours")
         recordHours = (1...8).contains(hours) ? hours : 4
         transcribeLater = d.bool(forKey: "transcribeLater")
@@ -172,6 +177,16 @@ final class Prefs: ObservableObject {
         if key == "microphoneLabel" { microphoneLabel = name } else { outputLabel = name }
     }
 
+    /// Business use: the tick, or MT_BUSINESS=1 in the app's own environment (Runner.businessInherited).
+    var business: Bool { return businessUse || Runner.businessInherited }
+
+    /// The offline model a job gets (OfflineTranslator.forJob): personal use as before; in business use Hy-MT3 or
+    /// TranslateGemma, or nil where neither can run (no offline translation then).
+    var offlineModel: OfflineTranslator? {
+        return OfflineTranslator.forJob(chosen: translator, appleSilicon: Runner.machine == "arm64", gpuTranslators: gpuTranslators(),
+                                        business: business)
+    }
+
     var settings: JobSettings {
         var s = JobSettings()
         s.mode = mode
@@ -192,7 +207,10 @@ final class Prefs: ObservableObject {
         s.recordHours = recordHours
         s.transcribeLater = transcribeLater
         s.live = live
-        s.translator = Runner.machine == "arm64" ? translator : .nllb      // Hy-MT3 and TranslateGemma run on the Apple GPU only
+        // Hy-MT3 and TranslateGemma run on the Apple GPU only. No model in business use: NLLB stays here and is never passed
+        // (JobSettings.offlineBlocked), so the meeting is not translated offline.
+        s.translator = offlineModel ?? .nllb
+        s.business = business
         s.plainLanguage = plainLanguage
         s.speakers = speakers
         s.speakerCount = speakerCount
@@ -741,20 +759,37 @@ struct ContentView: View {
                     Text(flags.keyInfo).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Toggle("Translate offline on this Mac (no Claude, no API key)", isOn: $prefs.offline).toggleStyle(.checkbox)
+                // Locked while anything runs: a process keeps the use it was started with, so a tick now would leave an
+                // NLLB-200 job of personal use running in business use.
+                Toggle("Business use", isOn: Binding(get: { prefs.business }, set: { prefs.businessUse = $0 }))
+                    .toggleStyle(.checkbox)
+                    .disabled(Runner.businessInherited || runner.isRunning)
+                    .help(runner.isRunning ? "Not while a recording or a job runs: the processes already started keep the use they started with." : "")
+                Text(BusinessUse.explanation + (Runner.businessInherited ? " " + BusinessUse.setByEnvironment : ""))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if prefs.offline {
-                    HStack {
-                        Text("Offline model")
-                        Picker("", selection: $prefs.translator) {
-                            ForEach(OfflineTranslator.allCases) { Text($0.label).tag($0) }
+                    if let model = prefs.offlineModel {
+                        HStack {
+                            Text("Offline model")
+                            // In business use the menu has no NLLB-200, and a stored NLLB choice shows as Hy-MT3 (what is used).
+                            Picker("", selection: prefs.business ? Binding(get: { model }, set: { prefs.translator = $0 }) : $prefs.translator) {
+                                ForEach(OfflineTranslator.menu(business: prefs.business)) { Text($0.label).tag($0) }
+                            }
+                            .labelsHidden().frame(maxWidth: 320)
+                            .disabled(Runner.machine != "arm64")
                         }
-                        .labelsHidden().frame(maxWidth: 320)
-                        .disabled(Runner.machine != "arm64")
+                        Text(model.hint(business: prefs.business)
+                             + (Runner.machine == "arm64" ? "" : " Hy-MT3 and TranslateGemma need Apple silicon.")
+                             + " After the download no internet is needed.")
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(BusinessUse.noOfflineTranslator(appleSilicon: Runner.machine == "arm64", recording: prefs.mode == .record,
+                                                             engineReady: engineReady))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text((Runner.machine == "arm64" ? prefs.translator : .nllb).hint
-                         + (Runner.machine == "arm64" ? "" : " Hy-MT3 and TranslateGemma need Apple silicon.")
-                         + " After the download no internet is needed.")
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(6)
@@ -889,8 +924,10 @@ struct ContentView: View {
                             Text(entry.label + (entry.hasCheckpoint ? " — partly transcribed" : "")).lineLimit(1).truncationMode(.middle)
                             Spacer()
                             Button(entry.hasCheckpoint ? "Continue" : "Transcribe") { runner.transcribeRecording(entry, settings: settings) }
-                                .disabled(!engineReady || keyMissing)
-                                .help(keyMissing ? "Add your Claude API key to translate (Set Key…), or tick \"Translate offline\"" : "")
+                                .disabled(!engineReady || keyMissing || settings.offlineBlocked || settings.unsupportedTargetsProblem != nil)
+                                .help(keyMissing ? "Add your Claude API key to translate (Set Key…), or tick \"Translate offline\""
+                                      : settings.offlineBlocked ? BusinessUse.translateBlocked
+                                      : settings.unsupportedTargetsProblem ?? "")
                             Button("Reveal") { reveal(entry.folder) }
                         }
                     }
@@ -903,9 +940,12 @@ struct ContentView: View {
                                 Text(entry.label).lineLimit(1).truncationMode(.middle)
                                 Spacer()
                                 Button("Translate") { runner.translateStored(entry, settings: settings) }
-                                    .disabled(!engineReady || settings.targets.isEmpty || keyMissing)
+                                    .disabled(!engineReady || settings.translatedTargets.isEmpty || keyMissing
+                                              || settings.unsupportedTargetsProblem != nil)
                                     .help(keyMissing ? "Add your Claude API key to translate (Set Key…), or tick \"Translate offline\""
-                                                     : "Into the languages chosen under \"Also translate to\"; finished translations are reused")
+                                          : settings.offlineBlocked ? BusinessUse.translateBlocked
+                                          : settings.unsupportedTargetsProblem
+                                          ?? "Into the languages chosen under \"Also translate to\"; finished translations are reused")
                                 Button("Reveal") { reveal(entry.folder) }
                             }
                         }
