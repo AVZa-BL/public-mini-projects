@@ -40,7 +40,7 @@ def test_translate_batches_caches_and_keeps_original_when_a_line_is_missing(monk
         def __init__(self): self.messages = self
         def create(self, **kw):
             calls.append(kw)
-            return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(text="0|Hello\n1|Bye")])  # line 2 missing
+            return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="0|Hello\n1|Bye")])  # line 2 missing
 
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=Fake))
     doc = {"lines": [{"text": "Привет"}, {"text": "Пока"}, {"text": "Ещё"}], "translations": {}}
@@ -57,12 +57,47 @@ def test_complete_translation_is_cached(monkeypatch):
         def __init__(self): self.messages = self
         def create(self, **kw):
             calls.append(kw)
-            return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(text="0|Hello")])
+            return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="0|Hello")])
 
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=Fake))
     doc = {"lines": [{"text": "Привет"}], "translations": {}}
     mt.translate(doc, "English"); mt.translate(doc, "English")
     assert len(calls) == 1 and doc["translations"]["English"] == ["Hello"]
+
+
+def thinking_reply(*texts, stop_reason="end_turn"):
+    """A reply as a model that thinks sends it: a thinking block first (the SDK's ThinkingBlock and RedactedThinkingBlock
+    have no `text`), then the answer, here in as many text blocks as `texts`."""
+    return SimpleNamespace(stop_reason=stop_reason, content=[
+        SimpleNamespace(type="thinking", thinking="", signature="sig"), SimpleNamespace(type="redacted_thinking", data="x"),
+        *(SimpleNamespace(type="text", text=t) for t in texts)])
+
+
+def test_a_reply_that_starts_with_thinking_is_read_from_its_text_blocks(monkeypatch):
+    """1.15.1: "'ThinkingBlock' object has no attribute 'text'" (Claude translation into Vietnamese): the first block of
+    the reply was taken for the text. The final translation and the live one read the same way."""
+    class Thinking:
+        def __init__(self): self.messages = self
+        def create(self, **kw):
+            return thinking_reply("0|Xin chào\n1|Tạm", " biệt")         # one answer cut into two text blocks
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=Thinking))
+    doc = {"lines": [{"text": "Привет"}, {"text": "Пока"}], "translations": {}}
+    assert mt.translate(doc, "Vietnamese") == ["Xin chào", "Tạm biệt"]
+    assert doc["translations"]["Vietnamese"] == ["Xin chào", "Tạm biệt"]
+    assert mt.translate_texts([{"text": "Привет"}, {"text": "Пока"}], "Vietnamese") == ["Xin chào", "Tạm biệt"]
+
+
+def test_a_refused_reply_keeps_the_lines_it_has_but_not_its_last_and_is_not_cached(monkeypatch, capsys):
+    """A refusal can stop the reply in the middle of a line, as the token limit can: that line keeps its original."""
+    class Refusing:
+        def __init__(self): self.messages = self
+        def create(self, **kw):
+            return thinking_reply("0|Xin chào\n1|Tạ", stop_reason="refusal")
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=Refusing))
+    doc = {"lines": [{"text": "Привет"}, {"text": "Пока"}], "translations": {}}
+    assert mt.translate(doc, "Vietnamese") == ["Xin chào", "Пока"]    # line 1 was the last: it may be cut short
+    assert doc["translations"] == {}
+    assert "came back untranslated" in capsys.readouterr().err
 
 
 # ---------- loading audio and writing the text files ----------
@@ -94,7 +129,7 @@ class FakeAnthropic:
 
     def create(self, **kw):
         n = kw["messages"][0]["content"].split("\n\n", 1)[1].count("\n") + 1
-        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(text="\n".join(f"{i}|T{i}" for i in range(n)))])
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="\n".join(f"{i}|T{i}" for i in range(n)))])
 
 
 def test_write_outputs_makes_separate_transcript_and_translation_files(tmp_path, monkeypatch):
@@ -1213,7 +1248,7 @@ def test_a_withdrawn_outro_is_not_sent_again_by_its_late_translation(monkeypatch
         def create(self, **kw):
             release.wait(20)
             n = kw["messages"][0]["content"].split("\n\n", 1)[1].count("\n") + 1
-            return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(text="\n".join(f"{i}|T{i}" for i in range(n)))])
+            return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="\n".join(f"{i}|T{i}" for i in range(n)))])
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=SlowAnthropic, APIConnectionError=OSError))
     mine = _speech(34, gaps=set(range(34)) - {0, 1, 8, 9, 16, 17, 24, 25})
     theirs = _speech(34, gaps=set(range(34)) - {1, 2})
@@ -3198,7 +3233,7 @@ def test_a_line_claude_left_out_live_gets_no_translation_and_is_sent_again_at_th
     class Partial:
         def __init__(self): self.messages = self
         def create(self, **kw):
-            return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(text="0|Hello")])   # line 1 missing
+            return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="0|Hello")])   # line 1 missing
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=Partial))
     lines = [{"t": 0.0, "lang": "ru", "conf": 1.0, "text": "Привет"}, {"t": 1.0, "lang": "ru", "conf": 1.0, "text": "Пока"}]
     mt.translate_live(lines, ["English"])
@@ -3211,7 +3246,7 @@ def test_a_reply_cut_off_at_the_token_limit_drops_its_last_line(monkeypatch):
     class Cut:
         def __init__(self): self.messages = self
         def create(self, **kw):
-            return SimpleNamespace(stop_reason="max_tokens", content=[SimpleNamespace(text="0|Hello\n1|Goo")])
+            return SimpleNamespace(stop_reason="max_tokens", content=[SimpleNamespace(type="text", text="0|Hello\n1|Goo")])
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=Cut, APIConnectionError=ConnectionError))
     got, whole = mt.claude_translate(Cut(), "English", ["Привет", "Пока"])
     assert got == {"0": "Hello"} and not whole
@@ -5580,28 +5615,55 @@ def test_without_fcntl_the_slot_and_the_marker_do_nothing(monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="flock: the LLM slot and the live marker do nothing on Windows")
-def test_a_final_job_yields_the_gpu_while_a_recording_runs(monkeypatch, tmp_path):
-    """T10. With live.lock held (a live recording runs), a processing job sleeps after each chunk as long as the chunk
-    took, at most 2 s; without it, never."""
+def test_a_final_job_pauses_while_another_process_records(monkeypatch, tmp_path, capsys):
+    """T10, 1.15.1. A recording that starts in another process (live.lock held, here by a FileLock of the test: not a
+    marker of this process) while a job decodes chunk 1 holds the job before chunk 2 until it has ended: nothing is
+    decoded meanwhile (1.15.0 only slept as long as each chunk took, at most 2 s, and decoded on). The pause is said once
+    as a STAGE, the stage before it and the bar come back, and @@STAT sys says yield true while paused. Without a
+    recording nothing waits."""
     import numpy as np
-    pauses = []
-    monkeypatch.setattr(mt, "_pause", pauses.append)
     _content_vad(monkeypatch)
-    engine = TwoLineEngine(cost=0.05)
+    monkeypatch.setattr(mt, "EVENTS", True)
+    elsewhere = mt.FileLock("live.lock")
+    paused_at = []
+
+    class StartsARecording(TwoLineEngine):
+        def decode(self, state, language):
+            if not self.calls:                                               # chunk 1: the other process starts recording
+                elsewhere.take(shared=True)
+            return super().decode(state, language)
+
+    def poll(seconds):                                                       # the recording ends at the third look
+        paused_at.append((seconds, len(engine.calls)))
+        if len(paused_at) == 3:
+            elsewhere.free()
+    monkeypatch.setattr(mt, "_pause", poll)
+    monkeypatch.setattr(mt, "STAT_SYS_EVERY_S", 0.0)
+    engine = StartsARecording()
     monkeypatch.setattr(mt, "get_engine", lambda: engine)
     audio = np.concatenate([_chunk_of_speech(8 * k).reshape(-1) for k in range(3)]).astype("float32") / 32768
     monkeypatch.setattr(mt, "load_audio", lambda src, track=None: audio)
-    mt.transcribe_lines(tmp_path / "x.wav", "ru", granularity="normal")
-    assert pauses == [], "no recording: no pause"
-    marker = mt.live_marker()
+    mt.ev("STAGE", "Transcribing the recording")                            # as `record`'s own final pass says
     try:
-        mt.transcribe_lines(tmp_path / "x.wav", "ru", granularity="normal")
-        assert len(pauses) == 3 and all(0.05 <= p < 0.5 for p in pauses), pauses
-        pauses.clear()
-        assert mt.gpu_yield(5.0) and pauses == [2.0], "at most 2 s"
+        lines = mt.transcribe_lines(tmp_path / "x.wav", "ru", granularity="normal")
     finally:
-        marker.free()
-    assert not mt.live_running() and not mt.gpu_yield(1.0)
+        elsewhere.free()
+    assert paused_at == [(0.5, 1)] * 3, "three looks, 0.5 s apart, and no chunk decoded while the recording ran"
+    assert engine.calls == [0, 8, 16] and len([l for l in lines if "text" in l]) == 6, "then every chunk, once"
+    out = capsys.readouterr().out.splitlines()
+    stages = [o for o in out if o.startswith("@@STAGE")]
+    assert stages == ["@@STAGE\tTranscribing the recording", "@@STAGE\tPaused while a recording is in progress",
+                      "@@STAGE\tTranscribing the recording"], stages
+    after = len(out) - 1 - out[::-1].index("@@STAGE\tTranscribing the recording")
+    assert out[after + 1] == "@@PROG\t1\t3", "the bar is shown again at once"
+    sys_stats = [(k, json.loads(o.split("\t")[2])) for k, o in enumerate(out) if o.startswith("@@STAT\tsys\t")]
+    assert any(s["yield"] is True and k < after for k, s in sys_stats), "yield true while paused"
+    assert all(s["yield"] is False for k, s in sys_stats if k > after), "and false once it goes on"
+    assert [s for k, s in sys_stats if k < after][-1]["yield"] is False, \
+        "false as the wait ends, not only after a chunk 2 s later (the window's chip would stay on)"
+    paused_at.clear()
+    mt.transcribe_lines(tmp_path / "x.wav", "ru", granularity="normal")
+    assert paused_at == [] and not mt.live_running(), "no recording: no pause"
 
 
 def test_low_memory_mac_translates_live_with_nllb(monkeypatch, tmp_path):

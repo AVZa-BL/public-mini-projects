@@ -74,10 +74,24 @@ field names the language of text without `[tags]`, which offline translation nee
 time: the microphone, or the microphone plus the sound the Mac plays); transcriptions and translations are **processing jobs** that
 run one after another in a queue. When a recording stops, its transcription joins the queue, so a new interview can be recorded
 while the last one is still being transcribed, and files or stored meetings can be queued behind it (the waiting jobs are listed
-with Remove and reorder buttons; **Cancel** on the running job lets the next one start; Quit cancels everything). The app records
+with Remove and reorder buttons; **Cancel** on the running job lets the next one start, or during a recording, once the recording
+has ended; Quit cancels everything). The app records
 with `mt.py record --no-transcribe --live` and queues `mt.py transcribe audio.wav --into <folder> --stem <name>` (or `call … --into`),
-which continues from what was transcribed live. A job that runs beside a recording takes half the cores (`MT_THREADS`), so the live
-transcript keeps up; with both running, two speech models are in memory (about 3.5 GB with `large-v3-turbo`).
+which continues from what was transcribed live. **No job starts beside a recording, and a running one pauses** (since 1.15.1): a waiting job, and one queued
+during the recording (its own transcription too), starts when the recording ends (the queue says *N waiting for the recording
+to end* and *start when the recording ends*); a job that was already running when the recording started pauses until the
+recording has ended (*Paused while a recording is in progress*) and then goes on where it was, so the waiting jobs start after
+it (*start after the recording and the running job*). It pauses at its next chunk of speech, before a speaker separation, before
+each line Hy-MT3 or TranslateGemma translates and between two NLLB batches; a speaker separation already under way finishes
+first, and an online translation by Claude (network work, little load) goes on. The app holds the recording's lock for every
+recording, a call it records itself included, from Start to the end; a call's live transcription (`mt.py follow`) that the
+app left running when it crashed or quit lets go of that lock within about a second (and ends once the chunk it was decoding
+is done), so no job waits for it. In 1.15.0 the two ran together: under that load the microphone input could overflow, the audio it dropped was
+missing, and Whisper could make up text where the pieces met. That is the likely cause (not proven on the reporting Mac) of a
+report that each later recording of one app session made up more text: the previous recording's transcription was still running. A recording started beside a running job takes half the cores (`MT_THREADS`); with both loaded,
+two speech models are in memory (about 3.5 GB with `large-v3-turbo`). The chime and the Dock bounce at the end of a job are
+left out while a recording runs (a chime would be heard in the meeting). A recording whose window was closed before
+the stop is transcribed with the settings it was started with (1.15.0 fell back to the defaults: no languages, no translation).
 
 **The window and its telemetry** (since 1.13.0). The window has three columns (at least 980 × 660 points, 1280 × 860 at first):
 **Controls** (every setting, as before; *View > Show Settings*, ⌥⌘S, hides it), **Session** (the recording or the job: its
@@ -498,6 +512,18 @@ For an online call two things are recorded at once, as **two tracks**: your micr
 - **Pause** / **Resume** (or `kill -USR2 <pid>` for the command line): nothing is recorded while paused, the timer and the limit stand
   still, the recording and its transcript leave the pause out, and a timed note says where it was and for how long (`# [00:12:30]
   Paused here for 3 min 5 s`). Stop while paused ends the recording there.
+- **Audio the microphone lost** (since 1.15.1): when the Mac is too busy to take the microphone's audio in time, the input drops
+  it. `mt.py` finds such a hole from the time Core Audio stamps on each block, writes that much silence there (in the file and in
+  what the live transcription is fed, so the timeline stays right and no two stretches of speech are glued together) and says so:
+  at most one timed note per minute, `# [00:12:30] The microphone lost 0.4 s of audio here (the computer was busy); the gap was
+  filled with silence` (with several holes in that minute: `… lost 2.4 s of audio in 5 places between here and 00:13:00 …`), and a
+  summary at the stop. A hole too short to tell from timing jitter (under 0.05 s, or 1.5 blocks) is not filled; an overflow that
+  PortAudio reports with no filled hole near it is counted, and the summary says how often (`# The microphone input overflowed
+  12 times: some audio may be missing`); PortAudio can miss an overflow on the Mac (its Core Audio code says so), so the count can be low. On Windows
+  (WASAPI's block time is the clock read in the callback) and Linux (ALSA's moves by a whole period) nothing is filled, and
+  only the overflows are told. This covers `mt.py record`: the app's plain recordings, and the computer's sound of a
+  `record --system-device` call. A call the app records itself (*Also record the sound this computer plays*) is captured by the
+  app, not by `mt.py`: it fills a track that falls behind by its own clock, as before, with no such notes.
 - **Settings while a recording runs:** the languages, granularity, who spoke, translation, the names of the two sides, the output folder
   and "Transcribe afterwards" can still be changed — they are read when the recording stops and apply to its transcription (changing the
   languages or the granularity of a live recording makes the final pass redo what was transcribed live, and says so). The name, the
@@ -870,8 +896,9 @@ the app it is the *Offline model* for anyone who has not chosen one; a choice ma
   translation of the recording in progress"). A batch of several files keeps its model loaded from one file to the next,
   but lets it go when a recording asks for it while the next file is prepared or transcribed: before the file's audio
   and speech model load, after its speaker separation, after every stretch of speech, and before an NLLB translation
-  (since 1.13.1); with no recording waiting it is not loaded again for each file. A job beside a live recording also pauses after each chunk or line as long as it
-  took (at most 2 s), so it uses the GPU at most half the time. On a Mac with less than 12 GB (16 GB for TranslateGemma) the
+  (since 1.13.1); with no recording waiting it is not loaded again for each file. A job beside a recording pauses altogether
+  until the recording has ended (since 1.15.1; up to 1.15.0 it paused after each chunk or line as long as it took, at most 2 s,
+  and used the GPU half the time); a paused job lets its idle model go at once when the recording wants it. On a Mac with less than 12 GB (16 GB for TranslateGemma) the
   live translation uses NLLB instead and Hy-MT3 translates at the end (in business use there is then no live translation, and
   Hy-MT3 translates at the end). In a recording process MLX's buffer cache is capped at 1 GB (`MT_MLX_CACHE_MB` changes it).
 - **Licence:** Apache-2.0; Tencent's LICENSE.txt: "does not impose any additional restrictions beyond those specified in the
@@ -1014,10 +1041,15 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.15.0; the launcher, another project of the development repository, shows it with the date of the last change.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.15.1; the launcher, another project of the development repository, shows it with the date of the last change.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
+1.15.1 keeps processing jobs from running beside a recording and fills (and notes) audio the microphone lost
+when the Mac was too busy: the likely cause of a report that each later recording of one app session made up more text.
+It also mends translation with Claude, which could fail with `'ThinkingBlock' object has no attribute 'text'`: a reply
+from a model that thinks (the default, Sonnet 5.5, decides for itself when to) can begin with a thinking block, and only
+its text blocks hold the translation.
 
 ## Tests
 
@@ -1026,7 +1058,9 @@ pip install pytest numpy && python3 -m pytest tests                    # mt.py (
 # 1.13.0: the live scheduler's tests (T1-T16 of the design) start at "the live transcript never waits for a translation" in
 # tests/test_mt.py: the stall reproduced with real threads (a slow translation, the first model load), the lag on a virtual
 # clock over the lag driver's grid, the stop, the steps' text against 1.12.0's one-shot path, one thread for MLX, the LLM slot
-# and the GPU yield, the low-memory fallback and the @@STAT events; the app's CoreTests have a "Telemetry" section
+# and the pause for a recording, the low-memory fallback and the @@STAT events; the app's CoreTests have a "Telemetry" section
+# 1.15.1: tests/test_recording_load.py covers a job pausing while another process records and the audio an input lost
+# (found from the blocks' ADC times, filled with silence, told); the CoreTests' "a recording holds the queue" section the app's side
 # tests/test_windows.py covers the Windows parts (faked where needed) and runs for real on the Windows CI job, where the
 # tests that send POSIX signals skip; on Windows run them with $env:PYTHONUTF8 = "1"
 swiftc -module-name CoreTests app/Sources/Core/*.swift app/Tests/CoreTests/main.swift -o /tmp/mt-core-tests && /tmp/mt-core-tests   # the app's logic

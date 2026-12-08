@@ -978,8 +978,8 @@ struct CPUCard: View {
                         .help("macOS's thermal state: Nominal, Fair, Serious or Critical")
                 }
                 if model.sys.last?.value.yielding == true {
-                    StateChip(symbol: "tortoise", text: "Yielding to the recording", color: Palette.warningText)
-                        .help("This job sleeps after each chunk or line while a recording runs, so the live transcript keeps the GPU")
+                    StateChip(symbol: "pause.circle", text: "Paused for the recording", color: Palette.warningText)
+                        .help("This job is paused until the recording has ended, then goes on where it stopped, so the recording has the computer to itself")
                 }
             }
             if let s = model.sys.last?.value, s.dutySpeech != nil || s.dutyTr != nil || s.cutMs != nil {

@@ -289,7 +289,8 @@ struct ContentView: View {
         .toolbar { toolbarContent }
         .onAppear {
             runner.refresh()
-            runner.currentSettings = { [weak prefs] in prefs?.settings ?? JobSettings() }
+            // nil once this window's settings are gone: a recording's final pass then keeps its Start settings.
+            runner.currentSettings = { [weak prefs] in prefs?.settings }
         }
         .onChange(of: recording) { now in
             if !now { prefs.followOutput() }               // the output may have changed during the recording
@@ -904,6 +905,10 @@ struct ContentView: View {
             } else if engineReady && !problems.isEmpty {
                 Text(problems.joined(separator: " ")).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if recording && prefs.mode != .record {          // Runner.pump: a recording holds the queue (JobQueue.startNext)
+                Text("While a recording runs, no job starts: this one waits in the queue until the recording has ended.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let error = runner.startupError { Text(error).foregroundStyle(.red) }
         }
     }
@@ -984,6 +989,8 @@ struct ContentView: View {
                 } else {
                     processingStrip(job)
                 }
+            } else if runner.queue.held(recording: recording) {
+                waitingBox                                // queued during the recording, before any job ran: start when it ends
             }
             if !pane { Spacer(minLength: 0) }
         }
@@ -1112,7 +1119,10 @@ struct ContentView: View {
             }
             Spacer(minLength: 4)
             if !runner.queue.pending.isEmpty {
-                Text("\(runner.queue.pending.count) waiting").font(.caption).foregroundStyle(.secondary)
+                let heldText = runner.queue.heldText(recording: recording)
+                Text("\(runner.queue.pending.count) waiting" + (heldText?.waiting ?? ""))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .help(heldText?.help ?? "")
             }
             if state.kind != .setup && state.phase != .finished { jobCancelButton }
             Button(action: { flags.expandProcessing = true }) { Image(systemName: "chevron.up") }
@@ -1135,7 +1145,9 @@ struct ContentView: View {
                 Button("Cancel Job", role: .destructive) { runner.cancelProcessing() }
                 Button("Keep Going", role: .cancel) { }
             } message: {
-                Text("What is already done stays on disk; a transcription continues from its checkpoint when it is run again. The jobs waiting behind it go on.")
+                // No job starts beside a recording (JobQueue.startNext(recording:)): during one, the next waits for its end.
+                Text("What is already done stays on disk; a transcription continues from its checkpoint when it is run again. "
+                     + (runner.isRecording ? "The jobs waiting behind it start when the recording has ended." : "The jobs waiting behind it go on."))
             }
     }
 
@@ -1162,12 +1174,19 @@ struct ContentView: View {
 
     private var queueRows: some View {
         let pending = runner.queue.pending
+        let heldText = runner.queue.heldText(recording: recording)   // why they do not start (JobQueue.startNext)
         return VStack(alignment: .leading, spacing: 4) {
-            Text("Waiting (\(pending.count))").font(.headline).padding(.top, 4)
+            HStack(spacing: 6) {
+                Text("Waiting (\(pending.count))").font(.headline)
+                if let heldText = heldText { Text(heldText.header).font(.caption).foregroundStyle(.secondary) }
+            }
+            .padding(.top, 4)
+            .help(heldText?.help ?? "")
             ForEach(Array(pending.enumerated()), id: \.element.id) { index, job in
                 HStack {
                     Image(systemName: job.kind == .translate ? "character.book.closed" : "waveform")
                     Text(job.label).lineLimit(1).truncationMode(.middle)
+                        .help(heldText?.row ?? "")
                     Spacer()
                     Button { runner.moveQueued(job.id, up: true) } label: { Image(systemName: "arrow.up") }
                         .buttonStyle(.borderless).disabled(index == 0).help("Earlier")
@@ -1176,6 +1195,18 @@ struct ContentView: View {
                     Button("Remove") { runner.removeQueued(job.id) }
                 }
             }
+        }
+    }
+
+    /// Jobs held by the recording when no job has run yet in this window (otherwise the job's strip or box lists them).
+    private var waitingBox: some View {
+        let rows = runner.queue.pending.count + 1             // the header and one row per job, about 26 pt each
+        return GroupBox {
+            ScrollView {
+                queueRows.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: min(170, CGFloat(rows) * 26 + 8))
+            .padding(.horizontal, 6)
         }
     }
 

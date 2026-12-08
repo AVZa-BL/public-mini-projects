@@ -157,6 +157,7 @@ def refuse_business(text):
 # test_events_of_two_threads_never_glue_into_one_line checks. Reentrant: a signal handler runs on the main thread,
 # possibly while it is inside ev().
 EV_LOCK = threading.RLock()
+_STAGE = [None]              # the last @@STAGE this process sent: a job that paused for a recording sends it again (1.15.1)
 
 
 def ev(kind, *fields):
@@ -166,6 +167,8 @@ def ev(kind, *fields):
         # before the line is printed, so that a close answering it cannot come first and end the process as SIGTERM.
         CONTROL.listen({verb: (lambda: None) for verb in (*CONTROL_VERBS, "eof")})
     clean = [re.sub(r"[\t\r\n]", " ", str(f)) for f in fields]   # only these split a line; other spaces (U+202F ...) are kept
+    if kind == "STAGE":
+        _STAGE[0] = clean[0] if clean else ""
     line = "@@" + "\t".join([kind, *clean]) + "\n"
     with EV_LOCK:                                      # the whole line in one write, then flushed (see EV_LOCK)
         sys.stdout.write(line)
@@ -394,10 +397,25 @@ def live_waiting():
     return _probe("llm-want.lock")
 
 
+# The live markers this process holds (its recording, its live worker). flock cannot tell this process's shared hold of
+# live.lock from another's, so while this set is not empty recording_elsewhere() is false: a process never waits for a
+# recording of its own (`record` without --no-transcribe runs its final pass after its recording has freed the marker).
+_OWN_MARKERS = set()
+
+
+class LiveMarker(FileLock):
+    """live.lock, held shared by this process while it records or transcribes live (live_marker)."""
+    def free(self):
+        _OWN_MARKERS.discard(self)
+        super().free()
+
+
 def live_marker():
-    """Held (shared) by a live process while its worker exists: a processing job beside it then yields the GPU."""
-    marker = FileLock("live.lock")
+    """Held (shared) by `record` for its whole recording, live or not, and by a live worker while it exists (record --live,
+    follow): a processing job in another process pauses meanwhile (pause_for_recording)."""
+    marker = LiveMarker("live.lock")
     marker.take(shared=True)     # blocking: a job's probe (live_running) holds it exclusively only for an instant
+    _OWN_MARKERS.add(marker)
     return marker
 
 
@@ -405,16 +423,46 @@ def live_running():
     return _probe("live.lock")
 
 
-_pause = time.sleep          # the GPU yield's sleep (a test replaces it)
+def recording_elsewhere():
+    """Whether another process is recording (it holds live.lock). Never while this process holds a marker itself."""
+    return not _OWN_MARKERS and live_running()
 
 
-def gpu_yield(took):
-    """A processing job beside a live recording (live.lock held): after a chunk or a line it waits as long as that took,
-    at most 2 s, so its GPU duty is at most half and the recording's live transcript keeps its pace. Returns whether it
-    waited."""
-    if took <= 0 or not live_running():
+_pause = time.sleep          # the wait between two looks at live.lock while paused (a test replaces it)
+PAUSE_POLL_S = 0.5           # how often a paused job looks whether the recording has ended
+PAUSED_TEXT = "Paused while a recording is in progress"
+
+
+def pause_for_recording(sampler=None):
+    """A processing job (a transcription, a final pass, a translation) while another process records (it holds
+    live.lock): it waits until the recording has ended, looking every PAUSE_POLL_S, then goes on where it was, so the
+    recording has the computer to itself. Before 1.15.1 the job went on beside it at half its GPU duty (its speaker
+    separation and NLLB at full speed), and under that load the microphone input could overflow: audio was lost, the
+    blocks around it spliced, and Whisper made things up there. Said once per wait as a STAGE (stderr without
+    MT_EVENTS); the stage before it is sent again when the job goes on. A translation model the job holds idle is let go
+    when the recording waits for it (hand_over_idle_llm). With the job's SysSampler, @@STAT sys says yield true
+    meanwhile. SIGTERM, SIGINT and the control channel's stop and cancel end the wait as they end the job. Never in the
+    recording's own process (recording_elsewhere), and never on Windows, where FileLock has no lock to see (no fcntl).
+    Returns whether it waited."""
+    if not recording_elsewhere():
         return False
-    _pause(min(took, 2.0))
+    before = _STAGE[0]
+    ev("STAGE", PAUSED_TEXT) if EVENTS else print(PAUSED_TEXT, file=sys.stderr, flush=True)
+    if EVENTS and sampler is not None:
+        sampler.send(**{"yield": True})
+    while True:
+        hand_over_idle_llm()
+        if not recording_elsewhere():
+            break
+        _pause(PAUSE_POLL_S)
+        if EVENTS and sampler is not None and sampler.due():
+            sampler.send(**{"yield": True})
+    if EVENTS and sampler is not None:
+        sampler.send(**{"yield": False})               # going on: the window's "Paused for the recording" goes at once
+    if EVENTS:
+        ev("STAGE", before or "")                     # "": the app's own words for the work (as before any stage)
+    else:
+        print("The recording has ended: going on", file=sys.stderr, flush=True)
     return True
 
 
@@ -1023,6 +1071,203 @@ def pause_note(recorded_s, paused_s):
     return f"[{hms(recorded_s)}] Paused here for {length}"
 
 
+LOST_MIN_S = 0.05     # a hole between two blocks of a recording's input shorter than this (or than 1.5 blocks) is jitter
+LOST_SLACK_S = 2.0    # a hole is at most the time since the callback before plus this (a clock that steps fills no hours)
+
+
+def adc_trusted(sd, device):
+    """Whether the blocks of an input stream on `device` (None: the default input) carry the time the hardware captured
+    them. Core Audio's do: PortAudio takes the HAL's own time stamp of the buffer (pa_mac_core.c). WASAPI's is the clock
+    read in the callback plus what is still buffered (pa_win_wasapi.c), so a callback that merely runs late looks like a
+    hole there; ALSA's is a status time stamp less a delay the driver updates once a period (pa_linux_alsa.c), so it
+    jitters by a period. On those nothing is filled, the overflows are only counted. False when it cannot be told."""
+    try:
+        return sd.query_hostapis(sd.query_devices(device, "input")["hostapi"])["name"] == "Core Audio"
+    except Exception:
+        return False
+
+
+def adc_time(when, field="inputBufferAdcTime"):
+    """When the first sample of a block was captured (sounddevice's time.inputBufferAdcTime, in seconds), or 0.0 when the
+    host API gives none (it reports 0) or the callback got no time at all. With field="currentTime": when PortAudio
+    began this callback, on the same clock (on Core Audio read when the HAL called in, before the Python callback waited
+    for the GIL)."""
+    try:
+        adc = float(getattr(when, field, 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return adc if 0.0 < adc < float("inf") else 0.0
+
+
+class LostAudio:
+    """A hole in a recording's input (found by Capture): `samples` of audio the device lost before the block after it."""
+    __slots__ = ("samples",)
+
+    def __init__(self, samples):
+        self.samples = samples
+
+
+class Afresh:
+    """Put by Capture before a block it could not compare with the block before it (the first block of a stream, the
+    first after a pause, a block with no trusted ADC time): silence record() wrote by the wall clock before such a block
+    lies behind it (LostLog.afresh). A block without this mark followed the block before it."""
+    __slots__ = ()
+
+
+AFRESH = Afresh()
+
+
+class Capture:
+    """sounddevice's callback for one input stream of record(): callback(indata, frames, time, status); a reopened
+    stream gets a new one. It queues a copy of each block, or drops it while the recording is paused (the gate closed),
+    and counts the overflows (status.input_overflow: blocks the device dropped because the computer did not take them
+    in time).
+
+    The audio dropped would otherwise be missing without a trace, the blocks around it spliced in the file and in the
+    live feed, and Whisper makes things up at such a seam (1.15.1). So each block's ADC time (when its first sample was
+    captured) is compared with where the block before it ended (that block's ADC time plus its frames): a hole longer
+    than LOST_MIN_S and than 1.5 blocks goes into the queue as a LostAudio before the block, and record() writes that
+    much silence there, the same into the file and the live feed. Consecutive blocks are compared, never the wall clock,
+    so no drift between the two clocks adds up. The first block, the first after a pause, and every block of a host API
+    that gives no ADC time start afresh (an Afresh goes into the queue before them): nothing is filled then, the
+    overflows are only counted. `trusted` is adc_trusted(): a host API whose ADC time is not the hardware's (WASAPI,
+    ALSA) fills nothing either. A hole is never longer than the time since the callback before plus LOST_SLACK_S, so a
+    device clock that steps cannot write hours of silence: that time is PortAudio's currentTime of the two callbacks
+    (read before the callback waited for the GIL, so a callback held up by another thread does not shorten a real
+    hole), or `clock` when the host API gives none.
+
+    `unexplained` counts the overflows record()'s summary tells: those of a block recorded (not paused) with no hole
+    found before it or before the block before it (PortAudio may say an overflow one callback late). An overflow whose
+    audio was filled is told by that hole's note instead; one too short to fill (under the threshold), or on a host API
+    without trusted times, is told by this count. `overflowed` counts them all."""
+    def __init__(self, q, gate, overflows, rate=RATE, trusted=True, clock=time.monotonic):
+        self.q, self.gate, self.overflows, self.rate = q, gate, overflows, rate
+        self.trusted, self.clock = trusted, clock
+        self.overflowed = 0                # this stream's overflows (overflows[0] counts every stream's, for @@STAT sys)
+        self.unexplained = 0               # those of recorded blocks that no hole found accounts for
+        self.measured = False              # a block came with an ADC time it can trust
+        self.next_adc = None               # where the next block should begin; None: the next one starts afresh
+        self.frames = 0                    # the frames of the block before
+        self.called = None                 # (time, "pa" or "clock") when the callback of the block before began
+        self.hole_before = False           # a hole was found before the block before
+
+    def __call__(self, x, frames=None, when=None, status=None):
+        overflow = status is not None and bool(getattr(status, "input_overflow", False))
+        if overflow:
+            self.overflows[0] += 1
+            self.overflowed += 1
+        if self.gate[0]:                   # paused: dropped, and the block after the resume starts afresh
+            self.next_adc = None
+            return
+        n = len(x) if frames is None else int(frames)
+        stamp = adc_time(when, "currentTime")
+        now = (stamp, "pa") if stamp else (self.clock(), "clock")
+        adc = adc_time(when) if self.trusted else 0.0
+        hole = False
+        if adc and self.next_adc is not None:
+            limit = now[0] - self.called[0] + LOST_SLACK_S if self.called[1] == now[1] else float("inf")
+            gap = min(adc - self.next_adc, limit)
+            if gap > max(LOST_MIN_S, 1.5 * max(n, self.frames) / self.rate):
+                self.q.put(LostAudio(int(round(gap * self.rate))))
+                hole = True
+        else:
+            self.q.put(AFRESH)
+        if adc:
+            self.measured = True
+            self.next_adc, self.frames = adc + n / self.rate, n
+        else:
+            self.next_adc = None
+        if overflow and not (hole or self.hole_before):
+            self.unexplained += 1
+        self.called, self.hole_before = now, hole
+        self.q.put(x.copy())
+
+
+def lost_length(seconds):
+    """A length of lost audio for a note: 0.4 s, 12 s, 3 min 5 s."""
+    if seconds < 9.95:
+        return f"{seconds:.1f} s"
+    whole = int(round(seconds))
+    return f"{whole // 60} min {whole % 60} s" if whole >= 60 else f"{whole} s"
+
+
+class LostLog:
+    """record()'s account of the audio one track lost (Capture's holes): how much silence each hole gets, and the notes.
+
+    The wall-clock fill of record() (nothing came from a track for a while) may have written part of a hole already,
+    and told it in its own note: that silence (`credit`) is not written or counted again; the rest of that hole, if the
+    hole is longer, is written and counted here like any hole, so the notes add up to the silence written. The credit
+    goes when a block comes that starts afresh (the silence lies behind it) or once the hole after it is filled; a
+    block that followed the block before it was captured before the gap and only came late (a callback held up): the
+    credit stays for the hole after it, unless more such late audio comes than the credit (then nothing was lost). The notes: one timed note for each minute of the recording that lost audio, at its first hole, with
+    that minute's seconds and places (a recording starved for an hour gets 60 notes, not thousands), given once the
+    minute is over; and a summary at the stop."""
+    def __init__(self, who, rate=RATE):
+        self.who, self.rate = who, rate
+        self.credit = 0                    # silence the wall-clock fill wrote that no hole has taken yet, in samples
+        self.late = 0                      # samples of blocks that came late after that fill (captured before its gap)
+        self.minutes = {}                  # minute of the recording -> [position of its first hole, samples lost, places]
+        self.samples = self.places = 0     # in all
+
+    def filled(self, samples):
+        """The wall-clock fill wrote `samples` of silence on this track."""
+        self.credit += samples
+
+    def afresh(self):
+        """The next block starts afresh (Afresh): the silence the wall-clock fill wrote lies behind it."""
+        self.credit = self.late = 0
+
+    def block(self, samples):
+        """A block of `samples` that followed the block before it came."""
+        if self.credit:
+            self.late += samples
+            if self.late >= self.credit:       # as much audio came late as the fill wrote: none was lost
+                self.credit = self.late = 0
+
+    def hole(self, samples, at):
+        """The samples of silence a hole of `samples` at position `at` (samples written so far) gets: what the wall-clock
+        fill has not written yet. That much is counted for the notes (the fill told its own part), unless it is under
+        LOST_MIN_S: a rest that small is the jitter between the wall clock and the device's, written but not told."""
+        fill = max(0, samples - self.credit)
+        self.credit = self.late = 0
+        if fill > LOST_MIN_S * self.rate:
+            minute = self.minutes.setdefault(at // (60 * self.rate), [at, 0, 0])
+            minute[1] += fill
+            minute[2] += 1
+            self.samples += fill
+            self.places += 1
+        return fill
+
+    def due(self, position, final=False):
+        """The timed notes of the minutes that are over at `position` (samples written), or of all of them with `final`
+        (the recording's last minute then ends where the recording does)."""
+        out = []
+        for minute in sorted(self.minutes):
+            end = (minute + 1) * 60
+            if not final and position < end * self.rate:
+                break
+            first, samples, places = self.minutes.pop(minute)
+            head = f"[{hms(first / self.rate)}] {self.who} lost {lost_length(samples / self.rate)} of audio "
+            out.append(head + ("here (the computer was busy); the gap was filled with silence" if places == 1 else
+                               f"in {places} places between here and {hms(min(end, position / self.rate))} (the "
+                               "computer was busy); the gaps were filled with silence"))
+        return out
+
+    def summary(self, overflows):
+        """The notes at the stop: the audio lost in all (the holes filled); and `overflows`, the overflows no hole
+        accounts for (Capture.unexplained: on a host API without trusted times, or too short to tell from jitter, under
+        LOST_MIN_S or 1.5 blocks), whose length is not known. An empty list when there is nothing to tell."""
+        out = []
+        if self.places:
+            out.append(f"{self.who} lost {lost_length(self.samples / self.rate)} of audio in {self.places} "
+                       f"place{'s' if self.places != 1 else ''} (the computer was busy); "
+                       + ("the gap was" if self.places == 1 else "the gaps were") + " filled with silence")
+        if overflows:
+            out.append(f"{self.who} input overflowed {overflows} time{'s' if overflows != 1 else ''}: some audio may be "
+                       "missing")
+        return out
+
+
 def resolve_device(spec, what="input"):
     """Turns `--device` / `--system-device` into what sounddevice takes: an index as it is (checked to be an input), a name by
     an exact match among the input devices (the same case first, then any case), else a part of a name that fits exactly
@@ -1077,7 +1322,20 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
     goes on, so that only the tail is left to do at the end. `notes`, when given, collects every note the recording gave,
     for the transcription that follows. With MT_CONTROL=stdin the lines pause, resume, extend, stop and cancel do what
     SIGUSR2, SIGUSR1, SIGINT and SIGTERM do (see Control); the signals keep working beside them. `check` goes to _new_dir
-    (main's Windows path check, for a folder numbered -2 …)."""
+    (main's Windows path check, for a folder numbered -2 …). The live marker is held throughout, live or not, so a
+    processing job in another process pauses until the recording has ended (pause_for_recording); it is let go on every
+    way out, before a final pass of this process begins. Audio an input lost (Capture) is filled with silence and told:
+    a timed note per minute that lost any, and a summary at the stop; that needs the hardware's time of each block (Core
+    Audio, adc_trusted): elsewhere, and for overflows too short to fill, the summary says how often the input overflowed."""
+    marker = live_marker()
+    try:
+        return _record(name, hours, device, system_device, live, notes, check)
+    finally:
+        marker.free()
+
+
+def _record(name, hours, device, system_device, live, notes, check):
+    """record()'s work, with its live marker held."""
     import signal
     extensions = [0]
     gate = [False]                             # closed while paused: the capture callbacks drop their blocks at once
@@ -1096,15 +1354,6 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
         toggles.append(time.monotonic())
 
     overflows = [0]                            # blocks the audio device dropped (sounddevice's input_overflow): @@STAT sys
-
-    def capture(q):
-        def callback(x, *rest, q=q):
-            status = rest[2] if len(rest) >= 3 else None
-            if status is not None and getattr(status, "input_overflow", False):
-                overflows[0] += 1
-            if not gate[0]:
-                q.put(x.copy())
-        return callback
 
     def on_cancel(signum, _):
         raise RecordingCancelled(signal.Signals(signum).name)
@@ -1153,6 +1402,8 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
     last_sync = time.time()
     tracks = [(mic_wav, device)] + ([(sys_wav, system_device)] if sys_wav else [])
     queues = [queue.Queue() for _ in tracks]
+    captures = [[] for _ in tracks]          # every Capture of a track (a reopened stream has a new one)
+    lost = [LostLog("The microphone" if i == 0 else "The computer's sound") for i in range(len(tracks))]
     limit = int(round(hours * 3600))         # recorded seconds
     written = [0] * len(tracks)              # samples written per track; the recording's clock is the longer one
     noticed = False
@@ -1163,6 +1414,32 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
     paused, pause_began, paused_total = False, 0.0, 0.0   # wall seconds spent paused: taken out of every wall-clock comparison
     print(f"Recording to {d} ({recording_controls(limit)})", file=sys.stderr)
     files, streams, worker = [], [], None
+
+    trusted = [adc_trusted(sd, dev) for _, dev in tracks]    # ADC times stamped by the hardware (Core Audio): holes filled
+
+    def capture(i):
+        callback = Capture(queues[i], gate, overflows, trusted=trusted[i])
+        captures[i].append(callback)
+        return callback
+
+    def take(i, item):
+        """One item of track i's queue into its file and the live feed: a block, or the silence for a hole (LostAudio)
+        less what the wall-clock fill below has written of it already (LostLog.hole); an Afresh only tells LostLog."""
+        if isinstance(item, Afresh):
+            lost[i].afresh()
+            return
+        if isinstance(item, LostAudio):
+            n = lost[i].hole(item.samples, written[i])
+            if not n:
+                return
+            import numpy as np
+            item = np.zeros((n, 1), dtype="int16")
+        else:
+            lost[i].block(len(item))
+        files[i].write(item)
+        if worker:
+            worker.tracks[i].feed(item)
+        written[i] += len(item)
     if live is not None:
         allowed = parse_languages(live.get("language"))
         names = [live.get("me", "You"), live.get("them", "Them")] if sys_wav else [None]
@@ -1174,9 +1451,9 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
         worker.overflows = overflows
         worker.start()
     try:
-        for (wav, dev), q in zip(tracks, queues):
+        for i, (wav, dev) in enumerate(tracks):
             files.append(WavFile(wav))
-            streams.append(sd.InputStream(samplerate=RATE, channels=1, dtype="int16", device=dev, callback=capture(q),
+            streams.append(sd.InputStream(samplerate=RATE, channels=1, dtype="int16", device=dev, callback=capture(i),
                                           **stream_options(sd, dev)))
         for stream in streams:
             stream.start()
@@ -1206,19 +1483,20 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
             if stopping:
                 break                                  # as Ctrl+C: the finally below closes, drains and saves
             arrived = [False] * len(tracks)
-            for i, (f, q) in enumerate(zip(files, queues)):
+            for i, q in enumerate(queues):
                 while not q.empty():                   # only what the open gate let through (nothing from the pause)
                     block = q.get()
-                    f.write(block)
-                    if worker:
-                        worker.tracks[i].feed(block)
+                    take(i, block)
+                    if isinstance(block, (LostAudio, Afresh)):   # silence for audio the input lost, or a mark
+                        continue
                     arrived[i] = True
-                    written[i] += len(block)
                     import numpy as np
                     samples = np.asarray(block, dtype="float32") / 32768.0
                     peaks[i] = max(peaks[i], float(np.max(np.abs(samples))) if samples.size else 0.0)
                     if i == 0:
                         level_sq += float(np.sum(samples * samples)); level_n += samples.size
+                for text in lost[i].due(written[i]):   # a minute that lost audio is over: its note
+                    tell(text)
             if paused:
                 if EVENTS and now - last_level >= 1:
                     ev("LEVEL", 0.0)
@@ -1246,7 +1524,7 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
                     try:
                         streams[0].stop(); streams[0].close()
                         streams[0] = sd.InputStream(samplerate=RATE, channels=1, dtype="int16", device=device,
-                                                    callback=capture(queues[0]), **stream_options(sd, device))
+                                                    callback=capture(0), **stream_options(sd, device))
                         streams[0].start()
                     except Exception as e:
                         tell(f"The microphone could not be reopened: {e}" + (f"; trying again in {REOPEN_S} s" if reopened < 3 else ""))
@@ -1262,8 +1540,9 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
                     if worker:
                         worker.tracks[i].feed(silence)
                     written[i] += int(gap)
+                    lost[i].filled(int(gap))           # not filled again when the stream's next block shows the hole
                     which = "" if len(files) == 1 else (" on the microphone" if i == 0 else " on the computer's sound")
-                    tell(f"A gap of {int(gap / RATE)} s with no sound{which} (the computer slept, or the device went away) was filled with silence")
+                    tell(f"A gap of {lost_length(gap / RATE)} with no sound{which} (the computer slept or was too busy, or the device went away) was filled with silence")
             if extensions[0]:
                 limit += EXTEND_S * extensions[0]
                 extensions[0] = 0
@@ -1304,10 +1583,7 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
                     print(f"warning: {e}", file=sys.stderr)
         for i, (f, q) in enumerate(zip(files, queues)):
             while not q.empty():
-                block = q.get()
-                f.write(block)
-                if worker:
-                    worker.tracks[i].feed(block)
+                take(i, q.get())
             f.close()
         if worker:
             if EVENTS:
@@ -1315,6 +1591,11 @@ def record(name, hours, device, system_device=None, live=None, notes=None, check
             worker.stop()
         CONTROL.listen(previous_control)           # last: an end of stdin while the live tail was finished changed nothing
     print(f"\nSaved {d}", file=sys.stderr)
+    for i, log in enumerate(lost):                 # the audio the inputs lost: the minutes not told yet, then in all
+        for text in log.due(written[i], final=True):
+            tell(text)
+        for text in log.summary(sum(c.unexplained for c in captures[i])):
+            tell(text)
     if written[0] > RATE * 10 and peaks[0] < SILENT_PEAK:
         tell("The recording is silent: was the right microphone chosen, and is it allowed under "
              + windows_text("Settings > Privacy & security > Microphone (Let desktop apps access your microphone)?",
@@ -1405,7 +1686,8 @@ def load_audio(src, track=None):
 @functools.lru_cache(maxsize=1)
 def cpu_threads():
     """All cores; on Apple silicon the performance cores only (the efficiency cores slow a shared workload down).
-    MT_THREADS overrides it: the app sets it to half the cores for a job that runs beside a live recording."""
+    MT_THREADS overrides it: the app sets it to half the cores for a recording (or a call's follower) started while a
+    processing job runs (since 1.15.1 a job does not start beside a recording, and pauses while one runs)."""
     if os.environ.get("MT_THREADS", "").isdigit() and int(os.environ["MT_THREADS"]) > 0:
         return int(os.environ["MT_THREADS"])
     try:
@@ -2221,6 +2503,7 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
     allowed = parse_languages(language) if isinstance(language, str) or language is None else list(language)
     forced = allowed[0] if len(allowed) == 1 else None
 
+    pause_for_recording()                              # a job started while another process records waits before it loads
     hand_over_idle_llm()                               # before the audio and the speech model are loaded (a batch's next file)
     audio = load_audio(src, track)
     total = len(audio) / RATE
@@ -2235,6 +2518,7 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
     restart_window = bool(cp and cp.was_live and chunks is None and EVENTS and position is None)
     segments = None
     if speakers is not None:
+        pause_for_recording()                          # the separation takes minutes and cannot pause once it runs
         if EVENTS:
             ev("STAGE", "Separating speakers" + (f" (track {position[0]} of {position[1]})" if position else ""))
         segments = diarize(audio, speakers, diarizer)
@@ -2281,13 +2565,17 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
         remembered = load_speed(speed_key)         # how long a chunk took last time: an estimate before the first one is done
         if remembered is not None:
             ev("ETA", round(remembered * (len(chunks) - len(done))))
-    sampler, yielded = SysSampler(), [False]
+    sampler = SysSampler()
     for i, (a, b) in enumerate(chunks, 1):
         speech += (b - a) / RATE
         took, signals = 0.0, {}
         if i in done:
             new = done[i]
         else:
+            if pause_for_recording(sampler):           # another process records: this job waits until it has ended
+                last_tick = time.monotonic()           # the wait is not a chunk's time (the ETA, the remembered speed)
+                if EVENTS:
+                    ev("PROG", i - 1, len(chunks))     # the bar again (a STAGE clears it)
             t0 = time.monotonic()
             try:
                 new = decode_chunk(engine, audio[a:b], a, allowed, forced, speaker, adaptive=resolved == "adaptive",
@@ -2328,11 +2616,9 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
             if chunk_stat:                             # telemetry after the chunk's own events
                 stat("chunk", **chunk_stat)
             if sampler.due():
-                sampler.send(**{"yield": yielded[0]})
+                sampler.send(**{"yield": False})       # true only while paused (pause_for_recording)
         else:
             print(f"\r{i}/{len(chunks)} chunks", end="", file=sys.stderr)
-        if took and gpu_yield(took):                   # a recording is live beside this job: half the GPU at most
-            yielded[0] = True
     if not EVENTS:
         print(file=sys.stderr)
     if len(chunk_times) >= ETA_AFTER:
@@ -2589,6 +2875,7 @@ class LiveWorker:
         self.current_track = None                      # the track whose chunk is being decoded (for the translator)
         self.overflows = [0]                           # record() puts its count of dropped audio blocks here
         self.marker = None
+        self.marker_lock = threading.Lock()            # free_marker may come from follow()'s parent watcher and stop()
         self.rr = 0
         self.last_cut = None
         self.just_decoded = False
@@ -2625,7 +2912,7 @@ class LiveWorker:
         return self.translator.waiting_told
 
     def start(self):
-        self.marker = live_marker()                    # a processing job beside this recording yields the GPU (gpu_yield)
+        self.marker = live_marker()                    # a processing job in another process pauses (pause_for_recording)
         self.thread.start()
 
     def fetch_models(self):
@@ -2796,18 +3083,26 @@ class LiveWorker:
         worker still loading the speech model has written nothing and is not waited for (the final pass does the work).
         The worker stops translating at once and decodes for at most LIVE_DRAIN_S (drain)."""
         self.stop_flag.set()
-        self.thread.join(wait)
-        if self.thread.is_alive() and not self.engine_ready.is_set():
-            note("The speech model was still loading when the recording stopped: nothing was transcribed live, everything is transcribed now")
-        else:
-            while self.thread.is_alive():              # a slow computer: the current chunk still decodes; say so and wait on
-                print("Still finishing what was transcribed live", file=sys.stderr)
-                self.thread.join(wait)
-        for track in self.tracks:
-            track.close()
-        if self.marker is not None:                    # no recording is live here any more: a job need not yield to it
-            self.marker.free()
-            self.marker = None
+        try:
+            self.thread.join(wait)
+            if self.thread.is_alive() and not self.engine_ready.is_set():
+                note("The speech model was still loading when the recording stopped: nothing was transcribed live, everything is transcribed now")
+            else:
+                while self.thread.is_alive():          # a slow computer: the current chunk still decodes; say so and wait on
+                    print("Still finishing what was transcribed live", file=sys.stderr)
+                    self.thread.join(wait)
+            for track in self.tracks:
+                track.close()
+        finally:
+            self.free_marker()                         # nothing is transcribed live here any more: a job need not wait for it
+
+    def free_marker(self):
+        """Lets go of the live marker taken in start(): a processing job in another process no longer waits for this one.
+        Once only, from any thread."""
+        with self.marker_lock:
+            marker, self.marker = self.marker, None
+        if marker is not None:
+            marker.free()
 
 
 class _Job:
@@ -4223,7 +4518,12 @@ def follow(paths, d, language=None, granularity="auto", me="You", them="Them", t
     """Transcribes growing WAV files (a recording in progress, written by the app) while they grow: every closed stretch
     of speech is decoded and written to the live checkpoint in d, which `call`/`transcribe --into d` continue from.
     With targets every line is translated as well, live (LiveWorker). Ends on SIGTERM/SIGINT once the current chunk is done,
-    and likewise on stop, cancel or the end of stdin with MT_CONTROL=stdin."""
+    and likewise on stop, cancel or the end of stdin with MT_CONTROL=stdin. It also lets go of its live marker and ends
+    when the process that started it is gone (the app crashed, was forced to quit, or quit before the tail was decoded):
+    nothing would stop it any more, and its marker would pause every later job (pause_for_recording) until it was killed.
+    POSIX only (orphaned): its parent changed since it looked, or the process MT_PARENT_PID names (the app sets its own
+    pid, so an app gone before this process looked counts too) no longer exists; looked at every second, while the tail
+    is decoded too (the marker goes at once, the process once the chunk being decoded is done)."""
     import signal
     import numpy as np
 
@@ -4235,9 +4535,20 @@ def follow(paths, d, language=None, granularity="auto", me="You", them="Them", t
         speaker = speaker_name(names[k - 1], ("You", "Them")[k - 1]) if len(paths) > 1 else None
         tracks.append(LiveTrack(str(path), d, tag, path, allowed, granularity, speaker, engine_name()))
         handles.append(None)
+    parent, app = os.getppid(), _env_pid("MT_PARENT_PID")       # the app that started it (see the docstring)
     worker = LiveWorker(tracks, targets=targets, offline=offline)
     worker.start()
     stop = []
+    ended = threading.Event()
+
+    def watch_parent():
+        while not ended.wait(1.0):
+            if os.getppid() != parent or (app is not None and _pid_gone(app)):
+                worker.free_marker()                   # orphaned: a job need not wait for it, from now on
+                stop.append(True)
+                return
+    if os.name == "posix":                             # (on Windows os.kill(pid, 0) sends a Ctrl+C, tests nothing)
+        threading.Thread(target=watch_parent, name="parent-watch", daemon=True).start()
 
     def on_stop(*_):
         stop.append(True)
@@ -4270,9 +4581,34 @@ def follow(paths, d, language=None, granularity="auto", me="You", them="Them", t
                     tracks[k].feed(np.frombuffer(f.read((size - offsets[k]) // 2 * 2), dtype="<i2"))
         except OSError:
             pass
-    worker.stop()
+    try:
+        worker.stop()
+    finally:
+        ended.set()
     if EVENTS:
         ev("DONE", 0)
+
+
+def _env_pid(name):
+    """A process id from the environment variable `name`, or None (unset, or not a number a pid can be: os.kill would
+    raise OverflowError on one too large, and end follow()'s parent watcher)."""
+    try:
+        pid = int(os.environ.get(name, ""))
+    except ValueError:
+        return None
+    return pid if 0 < pid < 2 ** 31 else None
+
+
+def _pid_gone(pid):
+    """Whether no process `pid` exists any more (POSIX: signal 0 tests it and sends nothing). One of another user, which
+    may not be signalled, exists."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _plain(text):
@@ -5346,6 +5682,8 @@ def translate_offline(doc, target, source=None, checkpoint=None, live=None, done
             groups.setdefault(src, []).extend((i, n, piece) for n, piece in enumerate(pieces) if (i, n) not in earlier)
     if earlier:
         note(f"Going on from an earlier run: {len(earlier)} translated sentences reused")
+    if groups:
+        pause_for_recording()                        # another process records: wait until it has ended, then load
     translator, tok = get_nllb() if groups else (None, None)       # nothing left for the model: it is not loaded
     # A sentence longer than the model likes is cut at clause punctuation (then by length) and translated in pieces.
     expanded = {}
@@ -5365,6 +5703,7 @@ def translate_offline(doc, target, source=None, checkpoint=None, live=None, done
     for src, items in groups.items():
         for start in range(0, len(items), 16):
             batch = items[start:start + 16]
+            pause_for_recording()                    # between two batches: NLLB's threads would take the CPU from it
             done += 1
             if EVENTS:
                 ev("PROG", done, batches)
@@ -5441,9 +5780,12 @@ def claude_translate(client, target, texts):
         why = e.__cause__ or e
         raise RuntimeError(f"cannot reach the Claude API: {type(why).__name__}: {why}. The transcript is saved; "
                            f"check the network, VPN or proxy and run the translation again, or use --offline") from e
-    got = dict(re.findall(r"^(\d+)\|(.*)$", msg.content[0].text, re.M))
-    cut_off = msg.stop_reason == "max_tokens"
-    if cut_off and got:                              # the reply stopped at the token limit: its last line may be cut short
+    # The reply is a list of blocks, and the first is not always the text: a model that thinks (Sonnet 5.5, the default,
+    # decides for itself when to) puts a thinking block first, which has no `text`. The lines are in the text blocks.
+    reply = "".join(b.text for b in msg.content if b.type == "text")
+    got = dict(re.findall(r"^(\d+)\|(.*)$", reply, re.M))
+    cut_off = msg.stop_reason in ("max_tokens", "refusal")
+    if cut_off and got:                              # stopped early (the token limit, a refusal): the last line may be cut
         got.pop(max(got, key=int))
     return got, not cut_off and all(str(n) in got for n in range(len(texts)))
 
@@ -5539,11 +5881,12 @@ def translate_llm_doc(doc, target, source=None, checkpoint=None, live=None):
         release_engine()                              # once: the speech model is not needed any more
     handle = open(log, "a", encoding="utf-8") if log and todo else None
     cut = 0                                           # lines with a piece that ran to the token limit (Hy-MT3)
-    sampler, yielded = SysSampler(), False
+    sampler = SysSampler()
     loaded = _SLOT.held                               # the model is loaded already (an earlier file or target of this job)
     try:
         for k, (i, src) in enumerate(todo, 1):
-            if EVENTS:
+            pause_for_recording(sampler)              # another process records: wait until it has ended (the model is let
+            if EVENTS:                                # go meanwhile if that recording waits for it)
                 ev("PROG", k, len(todo))
             if (k > 1 or loaded) and live_waiting():  # a live recording waits for the one translation model: hand it over
                 let_llm_go()                          # also a model the live worker of this process handed on
@@ -5567,9 +5910,7 @@ def translate_llm_doc(doc, target, source=None, checkpoint=None, live=None):
                      tps=stats["out_tok"] / took if stats.get("out_tok") and took > 0 else None, finish=stats.get("finish"),
                      queue=len(todo) - k)
                 if sampler.due():
-                    sampler.send(**{"yield": yielded})
-            if gpu_yield(took):                       # a recording is live beside this job: half the GPU at most
-                yielded = True
+                    sampler.send(**{"yield": False})  # true only while paused (pause_for_recording)
     finally:
         if handle:
             handle.close()

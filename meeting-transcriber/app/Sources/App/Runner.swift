@@ -4,7 +4,8 @@ import Combine
 
 /// Runs mt.py and the one-time engine setup, and turns their output into RunState. Two things can run at once: a
 /// recording (its own slot: a record-only mt.py process, or the in-app call capture with its live follower) and one
-/// processing job from the queue (a transcription, a translation, the setup). A stopped recording queues its transcription.
+/// processing job from the queue (a transcription, a translation, the setup) that was already running when the recording
+/// started; no job starts while a recording is in progress (pump). A stopped recording queues its transcription.
 final class Runner: ObservableObject {
     static let shared = Runner()
 
@@ -52,7 +53,9 @@ final class Runner: ObservableObject {
     /// Whether this build keeps its permissions across updates (its code signature names a certificate) or not (ad-hoc).
     let signing: SigningIdentity.Kind = SigningIdentity.kind(ofRequirement: CodeSignature.designatedRequirement())
     /// The window's settings as they are now: a recording's transcription takes from them what only matters afterwards.
-    var currentSettings: (() -> JobSettings)?
+    /// nil when there is no window (its settings were released): the transcription then keeps the Start settings
+    /// (JobSettings.atStop(now: nil)), never the defaults, which would drop the languages, the granularity and the targets.
+    var currentSettings: (() -> JobSettings?)?
     private var pauseClock = PauseClock()
     @Published private(set) var startupError: String? = nil
     @Published var showOutcomeAlert = false
@@ -85,6 +88,9 @@ final class Runner: ObservableObject {
     private static let noticeBefore: TimeInterval = 600
     private var callNote: String?          // something to tell about the call (a capture that stopped), shown with its result
     @Published private var recordingHeld = false      // the "Recording" automatic-termination hold, taken and released exactly once
+    /// mt.py's live.lock, held with the recording slot: a processing job already running pauses until the recording ends
+    /// (mt.py pause_for_recording), also for a call the app records itself and before a recording's own mt.py has started.
+    private let recordingMarker = RecordingMarker()
 
     // Telemetry (C5): their own ObservableObjects, plain `let`s here (not @Published), so a STAT or a LEVEL never
     // publishes this Runner and never re-evaluates the window's transcript; only the views that show them observe them.
@@ -203,8 +209,9 @@ final class Runner: ObservableObject {
         enqueue([step], kind: .translate, label: "Naming the speakers of " + URL(fileURLWithPath: folder).lastPathComponent, folder: folder)
     }
 
-    /// The environment of a job. A processing job started beside a recording, and a recording started beside a processing
-    /// job, leave half the cores to the other (the live transcription and the final pass share the CPU; `yield` says so).
+    /// The environment of a job. A recording (or a call's follower) started beside a processing job leaves half the cores
+    /// to it (`yield` says so). A processing job never starts beside a recording (pump), so it takes all of them: one
+    /// queued during a recording starts only after it, and a cap set when it was queued would slow it for nothing.
     private func environment(_ settings: JobSettings, apiKey key: String?, yield: Bool) -> [String: String] {
         var env = settings.environment(home: engine.data.path, apiKey: key, hfToken: KeyStore.load(KeyStore.hfAccount)?.key)
         let cores = ProcessInfo.processInfo.activeProcessorCount
@@ -238,7 +245,7 @@ final class Runner: ObservableObject {
             if settings.captureSystem { startCall(settings, script: script) } else { startRecordingProcess(settings, script: script) }
         case .files, .translate:
             let step = Step(executable: engine.python.path, arguments: settings.arguments(scriptPath: script.path),
-                            environment: environment(settings, apiKey: apiKey, yield: isRecording), label: "")
+                            environment: environment(settings, apiKey: apiKey, yield: false), label: "")
             let what = settings.mode == .files ? "Transcribing \(settings.files.count) file\(settings.files.count == 1 ? "" : "s")"
                                                 : "Translating \(settings.files.count) file\(settings.files.count == 1 ? "" : "s")"
             enqueue([step], kind: settings.mode == .files ? .transcribe : .translate, label: what, targets: settings.translatedTargets)
@@ -250,7 +257,7 @@ final class Runner: ObservableObject {
         guard engineStatus == .ready, let folder = Runner.engineFolder else { return }
         let step = Step(executable: engine.python.path,
                         arguments: settings.transcribeRecordingArguments(scriptPath: folder.appendingPathComponent("mt.py").path, entry: entry),
-                        environment: environment(settings, apiKey: apiKey, yield: isRecording), label: "")
+                        environment: environment(settings, apiKey: apiKey, yield: false), label: "")
         enqueue([step], kind: .transcribe, label: "Transcribing " + entry.label, folder: entry.folder, targets: settings.translatedTargets)
     }
 
@@ -260,7 +267,7 @@ final class Runner: ObservableObject {
         guard engineStatus == .ready, let folder = Runner.engineFolder, !settings.translatedTargets.isEmpty else { return }
         let step = Step(executable: engine.python.path,
                         arguments: settings.translateStoredArguments(scriptPath: folder.appendingPathComponent("mt.py").path, entry: entry),
-                        environment: environment(settings, apiKey: apiKey, yield: isRecording), label: "")
+                        environment: environment(settings, apiKey: apiKey, yield: false), label: "")
         enqueue([step], kind: .translate, label: "Translating " + entry.label, folder: entry.folder, targets: settings.translatedTargets)
     }
 
@@ -323,7 +330,8 @@ final class Runner: ObservableObject {
         recordingState = s
         recordings = Recordings.scan(data: engine.data)
         let folder = s.outputs.first
-        let settings = recordingSettings?.atStop(now: currentSettings?())   // languages, who spoke, translation … as chosen now
+        // Languages, who spoke, translation … as chosen now; with no window, as chosen at Start (currentSettings gives nil).
+        let settings = recordingSettings?.atStop(now: currentSettings?())
         // The transcription is a queued job on the folder mt.py named: it continues what was transcribed live.
         if status == 0, !recordingCancelled, let folder = folder, let settings = settings, !settings.transcribeLater,
            let engineFolder = Runner.engineFolder, let entry = recordings.first(where: { $0.folder == folder }) {
@@ -390,6 +398,11 @@ final class Runner: ObservableObject {
         queue.removeAll()
         cancelRecording()
         cancelProcessing()
+        // A call's follower is told now, not only once the call's files are closed (cancelCall and finishCall wait for
+        // that, up to the capture's own stop plus 3 s for its queue): Quit waits 5 s at most. The SIGTERM stopFollower
+        // sends later changes nothing; mt.py follow takes every stop signal as the one stop.
+        lock.lock(); let f = follower; lock.unlock()
+        if let f = f, f.isRunning { kill(f.processIdentifier, SIGTERM) }
     }
 
     private func terminateLater(_ p: Process) {
@@ -449,14 +462,19 @@ final class Runner: ObservableObject {
     private func holdRecording() {
         guard !recordingHeld else { return }
         recordingHeld = true
+        recordingMarker.take()
         ProcessInfo.processInfo.disableAutomaticTermination("Recording")
     }
 
+    /// Every end of a recording comes here (stopped and queued, record only, cancelled, failed, not started): the slot is
+    /// free, and the jobs the recording held start (pump; a recording's own transcription is queued just before).
     private func releaseRecording() {
         guard recordingHeld else { return }
         telemetry.end(recording: true)
         recordingHeld = false
+        recordingMarker.free()                           // before pump: the jobs it starts see no recording
         ProcessInfo.processInfo.enableAutomaticTermination("Recording")
+        pump()
     }
 
     /// A note goes to the recording when one runs, else to the processing job.
@@ -469,6 +487,7 @@ final class Runner: ObservableObject {
 
     private func startCall(_ settings: JobSettings, script: URL) {
         recordingSettings = settings
+        recordingFolder = nil                             // set once the call's folder is made (a failed start names none)
         recordingCancelled = false
         stopSent = false
         callNote = nil
@@ -514,6 +533,10 @@ final class Runner: ObservableObject {
             guard let self = self, self.recorder === rec else { return }                  // cancelled meanwhile: ignore
             switch result {
             case .success(let tracks):
+                // A failure told just before this (onFailure, queued first) or a Stop or Cancel meanwhile is closing the
+                // files already: no tracks, no timer and above all no follower, which nothing would stop (it holds the
+                // recording's lock, and every job would wait for it).
+                guard !self.stopSent else { return }
                 self.callTracks = tracks
                 self.recordingSince = Date()          // the panel's timer counts from here, not from the permission prompts
                 self.pauseClock = PauseClock()
@@ -603,9 +626,13 @@ final class Runner: ObservableObject {
 
     /// Starts `mt.py follow` on the two files: every closed stretch of speech is transcribed while the call goes on.
     private func startFollower(_ settings: JobSettings, script: URL, tracks: CallRecorder.Tracks, folder: URL) {
+        var env = environment(settings, apiKey: settings.translatesLive ? apiKey : nil, yield: isProcessing)
+        // mt.py follow lets go of the recording's lock and ends once this process is gone (a crash, a force quit, a quit
+        // before its tail was decoded), even when that came before it looked: otherwise every later job would wait for it.
+        env["MT_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         let step = Step(executable: engine.python.path,
                         arguments: settings.followArguments(scriptPath: script.path, mic: tracks.mic.path, system: tracks.system.path, into: folder.path),
-                        environment: environment(settings, apiKey: settings.translatesLive ? apiKey : nil, yield: isProcessing), label: "")
+                        environment: env, label: "")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             _ = self?.run(step, slot: .follower)
         }
@@ -628,7 +655,8 @@ final class Runner: ObservableObject {
     /// The recording is over: close the two files, then queue `mt.py call` on them.
     private func finishCall(_ rec: CallRecorder, _ tracks: CallRecorder.Tracks) {
         guard !stopSent, let started = recordingSettings, let script = callScript else { return }
-        let settings = started.atStop(now: currentSettings?())      // languages, who spoke, translation … as chosen now
+        // Languages, who spoke, translation … as chosen now; with no window, as chosen at Start (currentSettings gives nil).
+        let settings = started.atStop(now: currentSettings?())
         stopSent = true
         callTimer?.invalidate()
         callTimer = nil
@@ -743,8 +771,11 @@ final class Runner: ObservableObject {
             self.lastFinished = s
             NSSound(named: NSSound.Name("Basso"))?.play()
             self.showOutcomeAlert = true
-            self.releaseRecording()
-            self.updateActivity()
+            // A follower, if one was started all the same, is stopped before the slot is let go (as cancelCall does).
+            self.stopFollower { [weak self] in
+                self?.releaseRecording()
+                self?.updateActivity()
+            }
         }
     }
 
@@ -838,13 +869,18 @@ final class Runner: ObservableObject {
         pump()
     }
 
-    /// Starts the next waiting job when none runs.
+    /// Starts the next waiting job when none runs and no recording is in progress (JobQueue.startNext): a recording holds
+    /// the queue, and releaseRecording() calls this when it ends. A job already running beside a recording goes on.
     private func pump() {
-        guard let job = queue.startNext(), let work = works[job.id] else { return }
+        guard let job = queue.startNext(recording: isRecording), let work = works[job.id] else { return }
         stopRequested = false
         // The alert of a job that has just finished stays up (it is dismissed by its OK); clearing it here made it vanish
-        // whenever another job was waiting. A recording's panel, kept while its job waited, gives way to the job now.
-        if work.seed != nil && !isRecording { recordingState = nil }    // not a newer recording's panel
+        // whenever another job was waiting. A recording's panel, kept while its job waited, gives way to that job now; an
+        // older recording's transcription, held until this recording ended and so ahead of its own in the queue, runs
+        // below the panel and leaves it (recordingFolder still names the recording the panel shows).
+        if JobQueue.panelGivesWay(seeded: work.seed != nil, jobFolder: job.folder, panelFolder: recordingFolder) {
+            recordingState = nil
+        }
         state = work.seed ?? RunState(kind: job.kind)
         state?.targets = work.targets              // fixed when the job was queued; the form may have changed since
         telemetry.reset(recording: false)
@@ -994,8 +1030,12 @@ final class Runner: ObservableObject {
         case .completedWithErrors?: sound = "Purr"
         default: sound = "Basso"
         }
-        NSSound(named: NSSound.Name(sound))?.play()
-        NSApp.requestUserAttention(.informationalRequest)
+        // No chime and no Dock bounce while a recording is in progress (a chime sounds in the meeting and can be recorded);
+        // the sounds at the end of the recording itself are played where it ends.
+        if !isRecording {
+            NSSound(named: NSSound.Name(sound))?.play()
+            NSApp.requestUserAttention(.informationalRequest)
+        }
         showOutcomeAlert = true
         updateActivity()
         pump()

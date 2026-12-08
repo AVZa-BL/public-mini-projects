@@ -549,6 +549,106 @@ do {
     expect(q.isIdle, "removeAll drops the waiting jobs")
 }
 
+// MARK: a recording holds the queue: no job starts beside it, the waiting ones start when it ends (Runner.pump)
+do {
+    var q = JobQueue()
+    let a = QueuedJob(id: UUID(), label: "Transcribing A", kind: .transcribe, folder: "/d/a")
+    let b = QueuedJob(id: UUID(), label: "Translating B", kind: .translate)
+    let c = QueuedJob(id: UUID(), label: "Transcribing the call", kind: .transcribe, folder: "/d/call")
+    expect(!q.held(recording: true) && q.startNext(recording: true) == nil, "hold: an empty queue holds nothing")
+    q.add(a); q.add(b)
+    expect(q.startNext(recording: true) == nil && q.current == nil && q.pending == [a, b], "hold: nothing starts while a recording runs")
+    expect(q.held(recording: true) && !q.held(recording: false), "hold: the waiting jobs are held only while recording")
+    expect(!q.isIdle && q.count == 2 && q.folders == ["/d/a"], "hold: held jobs still count as queued (busy folders, Quit asks)")
+    q.add(c)                                                         // the recording's own final pass, queued before its slot is freed
+    expect(q.startNext(recording: true) == nil && q.pending == [a, b, c], "hold: a job queued during the recording waits behind the others")
+    expect(q.startNext(recording: false) == a && q.current == a && q.pending == [b, c], "hold: the recording ended, the first waiting job starts")
+    expect(q.startNext(recording: false) == nil, "hold: still one job at a time")
+    // A second recording starts while `a` runs: the queue does not touch `a`; the jobs behind it wait for both.
+    expect(q.startNext(recording: true) == nil && q.current == a, "hold: a job already running goes on beside a new recording")
+    expect(q.held(recording: true) && !q.remove(id: a.id) && q.current == a, "hold: the jobs behind it are held, the running one stays")
+    q.finishCurrent()
+    expect(q.startNext(recording: true) == nil && q.current == nil && q.pending == [b, c], "hold: its end starts nothing while the recording runs")
+    expect(q.startNext(recording: false) == b, "hold: order kept after the recording (b)")
+    q.finishCurrent()
+    expect(q.startNext(recording: false) == c && q.pending.isEmpty, "hold: order kept after the recording (c)")
+    q.finishCurrent()
+    expect(q.isIdle && !q.held(recording: true), "hold: idle again")
+    q.add(a)
+    expect(q.startNext() == a, "hold: no recording (the default) starts as before")
+}
+
+// MARK: what the window says of the held jobs (JobQueue.heldText): a running job goes first
+do {
+    var q = JobQueue()
+    let a = QueuedJob(id: UUID(), label: "Transcribing A", kind: .transcribe)
+    let b = QueuedJob(id: UUID(), label: "Translating B", kind: .translate)
+    expect(q.heldText(recording: true) == nil, "held text: nothing waiting, nothing said")
+    q.add(a)
+    expect(q.heldText(recording: false) == nil, "held text: no recording, nothing said")
+    let idle = q.heldText(recording: true)
+    expect(idle?.waiting == " for the recording to end" && idle?.header == "start when the recording ends"
+           && idle?.row == "Starts when the recording ends", "held text: no job running, the recording alone")
+    q = JobQueue(); q.add(a); _ = q.startNext(); q.add(b)                 // `a` runs, a recording starts, `b` waits
+    let busy = q.heldText(recording: true)
+    expect(busy?.waiting == " for the recording and the running job" && busy?.header == "start after the recording and the running job"
+           && busy?.row == "Starts after the recording and the running job" && busy?.help.contains("pauses") == true,
+           "held text: a job running beside the recording goes first")
+}
+
+// MARK: the app holds mt.py's live.lock while its recording slot is held (RecordingMarker), so a running job pauses
+do {
+    expect(RecordingMarker.defaultFolder(environment: ["HOME": "/Users/anna"]) == "/Users/anna/Library/Caches/meeting-transcriber",
+           "marker: mt.py's lock_dir() on macOS, from HOME")
+    expect(RecordingMarker.defaultFolder(environment: ["HOME": ""]).hasSuffix("/Library/Caches/meeting-transcriber"),
+           "marker: an empty HOME falls back to the user's home")
+    let dir = tempDir("marker").appendingPathComponent("made by take")
+    let path = dir.appendingPathComponent("live.lock").path
+    // What a job's look does (mt.py _probe): an exclusive try on its own descriptor, let go at once.
+    func someoneHolds() -> Bool {
+        let f = open(path, O_RDWR | O_CREAT, 0o600)
+        guard f >= 0 else { return false }
+        defer { close(f) }
+        if flock(f, LOCK_EX | LOCK_NB) == 0 { flock(f, LOCK_UN); return false }
+        return true
+    }
+    let marker = RecordingMarker()
+    expect(!marker.held && !someoneHolds(), "marker: nothing held before")
+    expect(marker.take(folder: dir.path) && marker.held && someoneHolds(), "marker: a job's look sees the recording")
+    expect(marker.closesOnExec, "marker: close-on-exec, so no process the app starts inherits the hold")
+    expect(marker.take(folder: dir.path) && marker.held, "marker: taking it again keeps the one hold")
+    let follower = RecordingMarker()                                  // mt.py record / follow hold it shared too
+    expect(follower.take(folder: dir.path) && someoneHolds(), "marker: shared, beside the recording's own mt.py")
+    follower.free()
+    expect(someoneHolds(), "marker: the app's hold stays when the follower lets go")
+    marker.free()
+    expect(!marker.held && !someoneHolds(), "marker: let go, a job goes on")
+    marker.free()
+    expect(!marker.held, "marker: letting go twice is harmless")
+    // A job holding it exclusively for longer than its look (no version of mt.py does): the app does not wait on it.
+    let blocker = open(path, O_RDWR | O_CREAT, 0o600)
+    _ = flock(blocker, LOCK_EX)
+    let began = Date()
+    expect(!marker.take(folder: dir.path) && !marker.held && Date().timeIntervalSince(began) < 2,
+           "marker: an exclusive holder makes the take give up within about 0.2 s")
+    close(blocker)
+    expect(!RecordingMarker().take(folder: "/dev/null/no folder"), "marker: a folder that cannot be made: not held, no crash")
+}
+
+// MARK: which job the ended recording's panel gives way to (Runner.pump): its own transcription, not an older one
+do {
+    // R1's transcription waited behind another job; R2 started, so R1's was held; R2 ended: R1's starts first.
+    expect(!JobQueue.panelGivesWay(seeded: true, jobFolder: "/d/r1", panelFolder: "/d/r2"),
+           "panel: an older recording's transcription runs below R2's panel")
+    expect(JobQueue.panelGivesWay(seeded: true, jobFolder: "/d/r2", panelFolder: "/d/r2"),
+           "panel: R2's own transcription takes its panel's place")
+    expect(!JobQueue.panelGivesWay(seeded: false, jobFolder: "/d/r2", panelFolder: "/d/r2"),
+           "panel: a job without the live lines (a translation of the folder) leaves the panel")
+    expect(!JobQueue.panelGivesWay(seeded: false, jobFolder: nil, panelFolder: nil), "panel: a file job leaves it")
+    expect(JobQueue.panelGivesWay(seeded: true, jobFolder: "/d/r1", panelFolder: nil),
+           "panel: a recording that named no folder gives way to any seeded job (as 1.15.0)")
+}
+
 // MARK: key file
 do {
     let dir = tempDir("keyfile")
@@ -649,6 +749,32 @@ do {
            && s.pyannote && s.outputDir == "/out" && s.meName == "Anna" && s.themName == "Boris" && s.transcribeLater,
            "at stop: what only matters afterwards comes from the form")
     expect(started.atStop(now: nil) == started, "at stop: no form, the snapshot")
+}
+
+// MARK: the window is gone at stop: the final pass keeps the Start settings, never the defaults (Runner.currentSettings)
+do {
+    var started = JobSettings(); started.mode = .record; started.recordName = "standup"; started.live = true
+    started.spoken = ["ru", "en"]; started.granularity = .finest; started.targets = ["German"]; started.offline = true
+    started.translator = .hy; started.speakers = true; started.speakerCount = "2"; started.outputDir = "/out"
+    let s = started.atStop(now: nil)
+    expect(s == started && s.spoken == ["ru", "en"] && s.granularity == .finest && s.targets == ["German"] && s.offline
+           && s.translator == .hy && s.speakers && s.speakerCount == "2" && s.outputDir == "/out",
+           "no window: the languages, the granularity, the targets and who spoke are those of Start")
+    // What the defaults would have given (1.15.0 passed JobSettings() when the window's settings were released).
+    let defaults = started.atStop(now: JobSettings())
+    expect(defaults.spoken.isEmpty && defaults.granularity == .auto && defaults.targets.isEmpty && !defaults.speakers,
+           "no window: the defaults would drop them (so the window gives nil, not JobSettings())")
+    // The window's closure, as ContentView sets it: `{ [weak prefs] in prefs?.settings }` (a class standing in for Prefs).
+    final class WindowForm { var settings = JobSettings() }
+    var currentSettings: (() -> JobSettings?)? = nil
+    expect(started.atStop(now: currentSettings?()) == started, "no window: no closure set, the snapshot")
+    do {
+        let prefs = WindowForm()
+        prefs.settings.spoken = ["de"]
+        currentSettings = { [weak prefs] in prefs?.settings }
+        expect(started.atStop(now: currentSettings?()).spoken == ["de"], "no window: while the window is there its form counts")
+    }
+    expect(currentSettings?() == nil && started.atStop(now: currentSettings?()) == started, "no window: a released form gives nil, the snapshot stays")
 }
 
 // MARK: the kind of code-signing identity (does macOS keep the permissions across builds?)
