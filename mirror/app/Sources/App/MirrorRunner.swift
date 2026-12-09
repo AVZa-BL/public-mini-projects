@@ -22,6 +22,11 @@ final class MirrorRunner: ObservableObject {
     @Published private(set) var logLines: [LogLine] = []
     @Published private(set) var startupError: String? = nil
     @Published var showOutcomeAlert = false
+    /// Start Mirror first previews (DRYRUN=1); the result waits here for one confirmation.
+    @Published private(set) var isPlanPreview = false
+    @Published private(set) var planReview: PlanReview? = nil
+    @Published var showPlanReview = false
+    private var plannedConfiguration: RunConfiguration? = nil
 
     private var process: Process? = nil
     private var stopRequested = false
@@ -111,6 +116,38 @@ final class MirrorRunner: ObservableObject {
         }
     }
 
+    /// Runs a preview of `configuration` first and shows its plan; the real
+    /// mirror starts only after confirmPlan().
+    func startWithPlan(_ configuration: RunConfiguration) {
+        guard !isRunning else { return }
+        var preview = configuration
+        preview.dryRun = true
+        planReview = nil
+        showPlanReview = false
+        plannedConfiguration = configuration
+        isPlanPreview = true
+        start(preview)
+        if !isRunning {
+            isPlanPreview = false
+            plannedConfiguration = nil
+        }
+    }
+
+    func confirmPlan() {
+        guard let configuration = plannedConfiguration, !isRunning else { return }
+        showPlanReview = false
+        planReview = nil
+        plannedConfiguration = nil
+        start(configuration)
+    }
+
+    func cancelPlan() {
+        showPlanReview = false
+        planReview = nil
+        plannedConfiguration = nil
+        append("Cancelled after the preview; nothing was changed on any target.", kind: .info)
+    }
+
     /// Stops the script and everything it started (rsync, the pty wrapper,
     /// tee). The script's EXIT trap then releases its lock.
     func stop() {
@@ -130,6 +167,20 @@ final class MirrorRunner: ObservableObject {
         process = nil
         isRunning = false
         model.complete(exitStatus: status, stopped: stopRequested)
+        if isPlanPreview {
+            isPlanPreview = false
+            if !stopRequested {
+                let review = PlanReview(model: model)
+                planReview = review
+                append(review.canProceed ? "Preview finished: confirm the plan to start the mirror."
+                                         : "Preview finished: nothing can be mirrored with these settings.",
+                       kind: review.canProceed ? .info : .warning)
+                NSSound(named: NSSound.Name("Tink"))?.play()
+                showPlanReview = true
+                return
+            }
+            plannedConfiguration = nil
+        }
         let closing: String
         let kind: LogLine.Kind
         switch model.outcome {

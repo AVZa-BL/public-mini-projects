@@ -28,12 +28,17 @@
 #    ./Standardize-720p30-macOS-v1.sh --encoder x264    software encoder (slower, smaller)
 #    ./Standardize-720p30-macOS-v1.sh --yes             no confirmation prompt
 #    ./Standardize-720p30-macOS-v1.sh --size 1920x1080 --fps 60   other standard
+#    ./Standardize-720p30-macOS-v1.sh --only-list FILE  only the videos listed in FILE
+#        (one path per line, relative to the source folder, as in the CSV/events;
+#         used by the app's "Retry failed")
 #    ./Standardize-720p30-macOS-v1.sh [options] "/videos/dir" "/logs/dir"
 #
 #  The defaults below (720p30) can also be overridden with environment
 #  variables, which is how the "Video Standardizer" app passes its settings:
 #    STD_WIDTH STD_HEIGHT STD_FPS STD_AUDIO_BITRATE STD_VBR_FACTOR_PCT
 #    STD_VBR_MIN_K STD_VBR_MAX_K STD_X264_CRF
+#  STD_NO_GROW=1 never sets a video bitrate above the source's (the cap comes
+#    after the minimum, so a low-bitrate source is not inflated to it).
 #  STD_EVENTS=1 adds machine-readable "@@" progress lines (see README).
 # =============================================================================
 
@@ -52,6 +57,7 @@ VBR_FACTOR_PCT="${STD_VBR_FACTOR_PCT:-125}"
 VBR_MIN_K="${STD_VBR_MIN_K:-1500}"
 VBR_MAX_K="${STD_VBR_MAX_K:-5000}"
 X264_CRF="${STD_X264_CRF:-20}"   # used only with --encoder x264
+NO_GROW="${STD_NO_GROW:-0}"      # 1 = video bitrate never above the source's
 FREE_SPACE_RESERVE_MB=10240    # never fill the drive beyond this reserve
 # Temp tag of v1.1 (1080p). Its leftovers are cleaned up and never treated as
 # videos to convert.
@@ -59,7 +65,7 @@ LEGACY_TMP_TAG="__std1080tmp__"
 VIDEO_EXTS="mp4 m4v mov mkv avi wmv flv f4v webm mpg mpeg mpe m2v m2ts mts ts vob 3gp 3g2 ogv asf rm rmvb divx dv mxf"
 
 # ---- options -----------------------------------------------------------------
-DRY_RUN=0; KEEP_ORIGINALS=0; ENCODER="vt"; ASSUME_YES=0; POSITIONAL=()
+DRY_RUN=0; KEEP_ORIGINALS=0; ENCODER="vt"; ASSUME_YES=0; ONLY_LIST=""; POSITIONAL=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)         DRY_RUN=1 ;;
@@ -68,7 +74,8 @@ while [ $# -gt 0 ]; do
     --encoder)         shift; ENCODER="$1" ;;
     --size)            shift; TARGET_W="${1%%x*}"; TARGET_H="${1##*x}" ;;
     --fps)             shift; TARGET_FPS="$1" ;;
-    -h|--help)         sed -n '2,33p' "$0"; exit 0 ;;
+    --only-list)       shift; ONLY_LIST="$1"; [ -n "$ONLY_LIST" ] || { echo "--only-list needs a file"; exit 2; } ;;
+    -h|--help)         sed -n '2,42p' "$0"; exit 0 ;;
     -*)                echo "Unknown option: $1"; exit 2 ;;
     *)                 POSITIONAL+=("$1") ;;
   esac
@@ -78,6 +85,9 @@ done
 [ ${#POSITIONAL[@]} -ge 2 ] && LOG_DIR="${POSITIONAL[1]}"
 SRC_ROOT="${SRC_ROOT%/}"
 case "$ENCODER" in vt|x264) ;; *) echo "--encoder must be vt or x264"; exit 2 ;; esac
+if [ -n "$ONLY_LIST" ] && { [ ! -f "$ONLY_LIST" ] || [ ! -r "$ONLY_LIST" ]; }; then
+  echo "Invalid setting: --only-list file not readable: $ONLY_LIST"; exit 2
+fi
 
 # ---- validate the standard (whole numbers only; sizes must be even for 4:2:0)
 is_int() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
@@ -102,6 +112,8 @@ fi
 if ! { is_int "$X264_CRF" && [ "$X264_CRF" -le 51 ]; }; then
   bad_param "x264 CRF $X264_CRF (0-51)"
 fi
+case "$NO_GROW" in 0|1) ;; *) bad_param "STD_NO_GROW=$NO_GROW (0 or 1)" ;; esac
+AUDIO_K="${AUDIO_BITRATE%k}"
 STD_TAG="${TARGET_H}p${TARGET_FPS}"   # e.g. "720p30": suffix of --keep-originals outputs
 TMP_TAG="__std${TARGET_H}tmp__"
 
@@ -151,15 +163,15 @@ FFERR="$(mktemp "${TMPDIR:-/tmp}/stdconv-err.XXXXXX")"
 RCFILE="$(mktemp "${TMPDIR:-/tmp}/stdconv-rc.XXXXXX")"
 PIDFILE="$(mktemp "${TMPDIR:-/tmp}/stdconv-pid.XXXXXX")"
 : > "$LOG"
-echo "time,status,source,output,src_codec,src_resolution,src_fps,src_duration_s,src_bytes,out_bytes,elapsed_s,speed_x,original_deleted,reason" > "$CSV"
+echo "time,status,source,output,src_codec,src_resolution,src_fps,src_duration_s,src_bytes,out_bytes,elapsed_s,speed_x,original_deleted,reason,reason_code" > "$CSV"
 
 # ---- helpers ---------------------------------------------------------------------
 ts()   { date '+%Y-%m-%d %H:%M:%S'; }
 log()  { echo "[$(ts)] $*" >> "$LOG"; }
 say()  { log "$*"; echo "$*"; }
 csvq() { local s="${1//\"/\"\"}"; printf '"%s"' "$s"; }
-csv_row() { # status src out codec res fps dur sbytes obytes elapsed speed deleted reason
-  { printf '%s,%s,' "$(ts)" "$1"; csvq "$2"; printf ','; csvq "$3"; printf ',%s,%s,%s,%s,%s,%s,%s,%s,%s,' "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "${11}" "${12}"; csvq "${13}"; printf '\n'; } >> "$CSV"
+csv_row() { # status src out codec res fps dur sbytes obytes elapsed speed deleted reason [reason_code]
+  { printf '%s,%s,' "$(ts)" "$1"; csvq "$2"; printf ','; csvq "$3"; printf ',%s,%s,%s,%s,%s,%s,%s,%s,%s,' "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "${11}" "${12}"; csvq "${13}"; printf ',%s\n' "${14:-}"; } >> "$CSV"
 }
 fmt_hms() { local s=${1:-0}; [ "$s" -lt 0 ] 2>/dev/null && s=0
   local d=$((s/86400)) h=$(((s%86400)/3600)) m=$(((s%3600)/60)) x=$((s%60))
@@ -230,7 +242,7 @@ echo
 echo "${C_BOLD}Video standardizer $SCRIPT_VERSION  ->  MP4 / H.264 / ${TARGET_W}x${TARGET_H} / ${TARGET_FPS} fps / AAC${C_0}"
 say  "Source : $SRC_ROOT"
 say  "Logs   : $LOG_DIR"
-say  "Mode   : encoder=$ENCODER  dry_run=$DRY_RUN  keep_originals=$KEEP_ORIGINALS"
+say  "Mode   : encoder=$ENCODER  dry_run=$DRY_RUN  keep_originals=$KEEP_ORIGINALS  no_grow=$NO_GROW"
 say  "Target : ${TARGET_W}x${TARGET_H} ${TARGET_FPS} fps, audio $AUDIO_BITRATE, video $( [ "$ENCODER" = vt ] && echo "${VBR_MIN_K}-${VBR_MAX_K} kb/s (${VBR_FACTOR_PCT}% of source)" || echo "CRF $X264_CRF")"
 emit START "$SCRIPT_VERSION" "$TARGET_W" "$TARGET_H" "$TARGET_FPS" "$ENCODER" "$DRY_RUN" "$KEEP_ORIGINALS" "$LOG_DIR" "$SRC_ROOT"
 echo
@@ -247,15 +259,29 @@ while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
   find "$SRC_ROOT" \( -type d -name '.*' ! -path "$SRC_ROOT" -prune \) -o \
        \( -type f \( "${FIND_EXT[@]}" \) ! -name '._*' ! -name "*.${TMP_TAG}.mp4" ! -name "*.${LEGACY_TMP_TAG}.mp4" ! -name '*__standardizing__*' -print0 \) 2>/dev/null | sort -z)
 
+# --only-list: keep only the listed videos (exact relative paths; bash 3.2 has
+# no associative arrays, so one grep per file: fine for the sizes involved)
+if [ -n "$ONLY_LIST" ]; then
+  KEEP=()
+  for f in ${FILES[@]+"${FILES[@]}"}; do
+    grep -Fxq -- "$(relp "$f")" "$ONLY_LIST" && KEEP+=("$f")
+  done
+  say "Only list : $ONLY_LIST (${#KEEP[@]} of $(grep -c . "$ONLY_LIST") listed file(s) found)"
+  FILES=(${KEEP[@]+"${KEEP[@]}"})
+fi
+
 ORPHANS=()
 while IFS= read -r -d '' f; do ORPHANS+=("$f"); done < <(find "$SRC_ROOT" -type f -name '*__standardizing__*' ! -name '._*' -print0 2>/dev/null)
 
 TOTAL=${#FILES[@]}
-if [ "$TOTAL" -eq 0 ]; then say "No video files found."; emit DONE empty; release_lock; exit 0; fi
+if [ "$TOTAL" -eq 0 ]; then
+  if [ -n "$ONLY_LIST" ]; then say "None of the listed videos were found."; else say "No video files found."; fi
+  emit DONE empty; release_lock; exit 0
+fi
 
 # ---- scan (probe every file once) ----------------------------------------------------
-ACTION=(); DUR=(); INFO=(); VBK=(); HASAUD=(); DURF=()
-N_CONVERT=0; N_SKIP=0; N_BROKEN=0; CONVERT_MEDIA_S=0; CONVERT_BYTES=0
+ACTION=(); DUR=(); INFO=(); VBK=(); HASAUD=(); DURF=(); PRED=(); CAPK=()
+N_CONVERT=0; N_SKIP=0; N_BROKEN=0; CONVERT_MEDIA_S=0; CONVERT_BYTES=0; PRED_BYTES=0
 i=0
 for f in "${FILES[@]}"; do
   i=$((i+1))
@@ -263,7 +289,7 @@ for f in "${FILES[@]}"; do
   emit SCAN "$i" "$TOTAL" "$(relp "$f")"
   ext="${f##*.}"
   if ! probe_file "$f"; then
-    ACTION[$i]="BROKEN"; DUR[$i]=0; DURF[$i]=0; INFO[$i]="unreadable (no decodable video stream)"; N_BROKEN=$((N_BROKEN+1)); continue
+    ACTION[$i]="BROKEN"; DUR[$i]=0; DURF[$i]=0; PRED[$i]=0; INFO[$i]="unreadable (no decodable video stream)"; N_BROKEN=$((N_BROKEN+1)); continue
   fi
   d=$(awk -v d="$P_DUR" 'BEGIN{printf "%d", d+0.5}')
   DUR[$i]=$d; DURF[$i]="$P_DUR"
@@ -272,11 +298,20 @@ for f in "${FILES[@]}"; do
   # video bitrate for the encoder (kb/s)
   vk=$(( ${P_VBR:-0} / 1000 ))
   [ "$vk" -le 0 ] && vk=$(( ${P_FBR:-0} / 1000 - 160 ))
+  srck=$vk                                   # source video kb/s (<= 0: unknown)
   [ "$vk" -le 0 ] && vk=4000
   vk=$(( vk * VBR_FACTOR_PCT / 100 ))
   [ "$vk" -lt "$VBR_MIN_K" ] && vk=$VBR_MIN_K
   [ "$vk" -gt "$VBR_MAX_K" ] && vk=$VBR_MAX_K
+  # "never bigger": cap at the source's bitrate AFTER the minimum (floor 100 kb/s)
+  CAPK[$i]=0
+  if [ "$NO_GROW" = 1 ] && [ "$srck" -gt 0 ] && [ "$vk" -gt "$srck" ]; then
+    vk=$srck; [ "$vk" -lt 100 ] && vk=100; CAPK[$i]=1
+  fi
   VBK[$i]=$vk
+  # predicted output size: duration x (video + audio) bitrate; rough for x264 (CRF)
+  ak=0; [ "${HASAUD[$i]}" = 1 ] && ak=$AUDIO_K
+  PRED[$i]=$(awk -v d="$P_DUR" -v v="$vk" -v a="$ak" 'BEGIN{printf "%d", d*(v+a)*1000/8}')
   base="${f%.*}"
   if is_compliant "$ext"; then
     ACTION[$i]="SKIP"; N_SKIP=$((N_SKIP+1))
@@ -284,7 +319,7 @@ for f in "${FILES[@]}"; do
     ACTION[$i]="SKIP"; N_SKIP=$((N_SKIP+1)); INFO[$i]="${INFO[$i]} (standardized copy exists)"
   else
     ACTION[$i]="CONVERT"; N_CONVERT=$((N_CONVERT+1))
-    CONVERT_MEDIA_S=$((CONVERT_MEDIA_S + d)); CONVERT_BYTES=$((CONVERT_BYTES + $(fsize "$f")))
+    CONVERT_MEDIA_S=$((CONVERT_MEDIA_S + d)); CONVERT_BYTES=$((CONVERT_BYTES + $(fsize "$f"))); PRED_BYTES=$((PRED_BYTES + PRED[$i]))
   fi
 done
 [ -t 1 ] && printf '\r\033[K'
@@ -298,9 +333,12 @@ say "  To convert             : $N_CONVERT  ($(fmt_hms $CONVERT_MEDIA_S) of vide
 say "  Already compliant/skip : $N_SKIP"
 say "  Unreadable (kept as-is): $N_BROKEN"
 say "  Rough time estimate    : $(fmt_hms $EST_S)  (assumes ~${EST_SPEED}x real time; refined live)"
+NET=$((PRED_BYTES - CONVERT_BYTES))
+if [ "$NET" -ge 0 ]; then NET_TXT="$(human $NET) more"; else NET_TXT="$(human $((-NET))) less"; fi
+say "  Predicted new size     : $(human $CONVERT_BYTES) -> ~$(human $PRED_BYTES)  ($NET_TXT$( [ "$ENCODER" = x264 ] && echo "; rough: x264 sizes vary with the picture"))"
 if [ $KEEP_ORIGINALS -eq 1 ]; then say "  Originals              : KEPT (outputs named *_${STD_TAG}.mp4)"
 else say "  Originals              : ${C_Y}DELETED after each output passes validation${C_0}"; fi
-emit PLAN "$TOTAL" "$N_CONVERT" "$N_SKIP" "$N_BROKEN" "$CONVERT_MEDIA_S" "$CONVERT_BYTES" "$EST_S"
+emit PLAN "$TOTAL" "$N_CONVERT" "$N_SKIP" "$N_BROKEN" "$CONVERT_MEDIA_S" "$CONVERT_BYTES" "$EST_S" "$PRED_BYTES"
 if [ $N_BROKEN -gt 0 ]; then
   echo "  ${C_Y}Unreadable files (will not be touched):${C_0}"
   for ((k=1;k<=TOTAL;k++)); do [ "${ACTION[$k]}" = "BROKEN" ] && say "    - $(relp "${FILES[$((k-1))]}")" && emit BROKEN "$(relp "${FILES[$((k-1))]}")"; done
@@ -314,7 +352,8 @@ echo
 if [ $DRY_RUN -eq 1 ]; then
   for ((k=1;k<=TOTAL;k++)); do
     f="${FILES[$((k-1))]}"
-    csv_row "DRYRUN_${ACTION[$k]}" "$f" "" "${INFO[$k]%%,*}" "$(echo "${INFO[$k]}" | cut -d, -f2)" "$(echo "${INFO[$k]}" | cut -d, -f3)" "${DUR[$k]}" "$(fsize "$f")" "" "" "" "no" ""
+    pred=""; [ "${ACTION[$k]}" = CONVERT ] && pred="${PRED[$k]}"   # out_bytes = predicted size
+    csv_row "DRYRUN_${ACTION[$k]}" "$f" "" "${INFO[$k]%%,*}" "$(echo "${INFO[$k]}" | cut -d, -f2)" "$(echo "${INFO[$k]}" | cut -d, -f3)" "${DUR[$k]}" "$(fsize "$f")" "$pred" "" "" "no" "$( [ "${CAPK[$k]:-0}" = 1 ] && echo "bitrate capped at source")"
   done
   say "Dry run finished - nothing was changed. Plan saved to: $CSV"
   emit DONE dryrun "$LOG" "$CSV"
@@ -333,7 +372,7 @@ command -v caffeinate >/dev/null 2>&1 && caffeinate -dims -w $$ >/dev/null 2>&1 
 
 # ---- interruption handling ------------------------------------------------------------
 CUR_TMP=""
-N_OK=0; N_FAIL=0; BYTES_IN=0; BYTES_OUT=0
+N_OK=0; N_FAIL=0; BYTES_IN=0; BYTES_OUT=0; FAIL_CODES=""
 RUN_START=$(date +%s); DONE_MEDIA_S=0; IDX=0
 summary() {
   local el=$(( $(date +%s) - RUN_START ))
@@ -341,6 +380,7 @@ summary() {
   echo "${C_BOLD}Summary${C_0}"
   say "  Converted OK : $N_OK"
   say "  Failed (originals kept): $N_FAIL"
+  [ -n "$FAIL_CODES" ] && say "    by reason: $(printf '%s' "$FAIL_CODES" | tr ' ' '\n' | grep . | sort | uniq -c | awk '{printf "%s%s %d", (NR>1?", ":""), $2, $1}')"
   say "  Skipped (already standard): $N_SKIP   Unreadable: $N_BROKEN"
   say "  Size of converted originals: $(human $BYTES_IN)  ->  new files: $(human $BYTES_OUT)"
   say "  Elapsed: $(fmt_hms $el)"
@@ -433,16 +473,17 @@ for ((k=1;k<=TOTAL;k++)); do
   if [ "${avail_kb:-0}" -lt "$need_kb" ]; then
     echo "  ${C_R}SKIPPED - not enough free space ($(human $((avail_kb*1024))) free)${C_0}"
     log "FAIL nospace $src avail_kb=$avail_kb need_kb=$need_kb"
-    csv_row "FAILED_NOSPACE" "$src" "" "${codec_res%%,*}" "$(echo "$codec_res"|cut -d, -f2)" "$(echo "$codec_res"|cut -d, -f3)" "${DUR[$k]}" "$src_bytes" "" "" "" "no" "free space below requirement"
-    emit RESULT "$IDX" FAILED_NOSPACE "$src_bytes" 0 0 0 no "$(relp "$src")" "free space below requirement"
-    N_FAIL=$((N_FAIL+1)); DONE_MEDIA_S=$((DONE_MEDIA_S + DUR[$k])); continue
+    csv_row "FAILED_NOSPACE" "$src" "" "${codec_res%%,*}" "$(echo "$codec_res"|cut -d, -f2)" "$(echo "$codec_res"|cut -d, -f3)" "${DUR[$k]}" "$src_bytes" "" "" "" "no" "free space below requirement" nospace
+    emit RESULT "$IDX" FAILED_NOSPACE "$src_bytes" 0 0 0 no "$(relp "$src")" "free space below requirement" nospace
+    N_FAIL=$((N_FAIL+1)); FAIL_CODES="$FAIL_CODES nospace"; DONE_MEDIA_S=$((DONE_MEDIA_S + DUR[$k])); continue
   fi
 
   VF="scale=w=${TARGET_W}:h=${TARGET_H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${TARGET_W}:${TARGET_H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${TARGET_FPS},format=yuv420p"
   if [ "$ENCODER" = "vt" ]; then
     VOPTS=(-c:v h264_videotoolbox -allow_sw 1 -profile:v high -b:v "${vk}k" -maxrate "$((vk*3/2))k" -bufsize "$((vk*2))k")
   else
-    VOPTS=(-c:v libx264 -preset medium -crf "$X264_CRF" -profile:v high -level:v 4.1 -maxrate "$((VBR_MAX_K*3/2))k" -bufsize "$((VBR_MAX_K*2))k")
+    x264max=$((VBR_MAX_K*3/2)); [ "${CAPK[$k]:-0}" = 1 ] && x264max=$vk   # STD_NO_GROW: cap at the source rate
+    VOPTS=(-c:v libx264 -preset medium -crf "$X264_CRF" -profile:v high -level:v 4.1 -maxrate "${x264max}k" -bufsize "$((x264max*2))k")
   fi
 
   CUR_TMP="$tmp"; : > "$FFERR"; echo 1 > "$RCFILE"
@@ -463,26 +504,28 @@ for ((k=1;k<=TOTAL;k++)); do
   echo
   speed=$(awk -v d="${DUR[$k]}" -v e="$el" 'BEGIN{printf "%.1f", d/e}')
 
-  reason=""
+  # reason code: a short, stable name for the kind of failure (last RESULT
+  # field and last CSV column): encode nospace duration decode_tail format audio replace
+  reason=""; code=""
   if [ "$rc" -ne 0 ] || [ ! -s "$tmp" ]; then
     reason="ffmpeg exit code $rc: $(tail -3 "$FFERR" | tr '\n' ' ' | cut -c1-300)"
-    status="FAILED_ENCODE"
+    status="FAILED_ENCODE"; code="encode"
   else
     # ---- validation ----
-    status="FAILED_VALIDATION"
+    status="FAILED_VALIDATION"; code="format"
     if ! probe_file "$tmp"; then reason="output unreadable"
     elif [ "$P_VCODEC" != "h264" ]; then reason="output codec $P_VCODEC"
     elif [ "$P_W" != "$TARGET_W" ] || [ "$P_H" != "$TARGET_H" ]; then reason="output size ${P_W}x${P_H}"
     elif ! awk -v f="$P_FPS" -v t="$TARGET_FPS" 'BEGIN{exit !(f>t-0.05 && f<t+0.05)}'; then reason="output fps $P_FPS"
     elif ! pix_is_420_8bit "$P_PIX"; then reason="output pix_fmt $P_PIX"
-    elif [ "${HASAUD[$k]}" = "1" ] && [ "$P_ACODEC" != "aac" ]; then reason="audio missing in output"
+    elif [ "${HASAUD[$k]}" = "1" ] && [ "$P_ACODEC" != "aac" ]; then reason="audio missing in output"; code="audio"
     elif ! awk -v a="${DURF[$k]}" -v b="$P_DUR" 'BEGIN{ if(a<=0) exit !(b>1); d=a-b; if(d<0)d=-d; tol=a*0.01; if(tol<2)tol=2; exit !(d<=tol)}'; then
-      reason="duration mismatch: source ${DURF[$k]}s vs output ${P_DUR}s"
+      reason="duration mismatch: source ${DURF[$k]}s vs output ${P_DUR}s"; code="duration"
     else
       if ! tailerr=$(ffmpeg -nostdin -hide_banner -v error -sseof -10 -i "$tmp" -f null - 2>&1) || [ -n "$tailerr" ]; then
         tailerr=$(printf '%s' "$tailerr" | head -3)
-        reason="end of output does not decode cleanly: $tailerr"
-      else status="OK"; fi
+        reason="end of output does not decode cleanly: $tailerr"; code="decode_tail"
+      else status="OK"; code=""; fi
     fi
   fi
 
@@ -491,14 +534,14 @@ for ((k=1;k<=TOTAL;k++)); do
     touch -r "$src" "$tmp" 2>/dev/null
     deleted="no"
     if [ "$target" = "$src" ]; then
-      if mv -f "$tmp" "$src"; then deleted="replaced"; else status="FAILED_REPLACE"; reason="could not replace original"; fi
+      if mv -f "$tmp" "$src"; then deleted="replaced"; else status="FAILED_REPLACE"; reason="could not replace original"; code="replace"; fi
     else
       if mv "$tmp" "$target" && [ -s "$target" ]; then
         if [ $KEEP_ORIGINALS -eq 0 ]; then
           rm -f "$src" && deleted="yes"
           rm -f "$dir/._$name" 2>/dev/null
         fi
-      else status="FAILED_REPLACE"; reason="could not move output into place"; fi
+      else status="FAILED_REPLACE"; reason="could not move output into place"; code="replace"; fi
     fi
   fi
   CUR_TMP=""
@@ -512,12 +555,12 @@ for ((k=1;k<=TOTAL;k++)); do
     emit RESULT "$IDX" CONVERTED "$src_bytes" "$out_bytes" "$el" "$speed" "$deleted" "$(relp "$target")" ""
   else
     rm -f "$tmp"
-    N_FAIL=$((N_FAIL+1))
+    N_FAIL=$((N_FAIL+1)); FAIL_CODES="$FAIL_CODES $code"
     echo "  ${C_R}FAILED${C_0} ($status) - original kept. $reason"
     log "$status $src | $reason"
     { echo "===== [$(ts)] $status  $src"; echo "reason: $reason"; cat "$FFERR"; echo; } >> "$ERRLOG"
-    csv_row "$status" "$src" "" "$cr1" "$cr2" "$cr3" "${DUR[$k]}" "$src_bytes" "" "$el" "$speed" "no" "$reason"
-    emit RESULT "$IDX" "$status" "$src_bytes" 0 "$el" "$speed" no "$(relp "$src")" "$(printf '%s' "$reason" | tr '\t\n' '  ')"
+    csv_row "$status" "$src" "" "$cr1" "$cr2" "$cr3" "${DUR[$k]}" "$src_bytes" "" "$el" "$speed" "no" "$reason" "$code"
+    emit RESULT "$IDX" "$status" "$src_bytes" 0 "$el" "$speed" no "$(relp "$src")" "$(printf '%s' "$reason" | tr '\t\n' '  ')" "$code"
   fi
   DONE_MEDIA_S=$((DONE_MEDIA_S + DUR[$k]))
 done
@@ -527,7 +570,7 @@ for ((k=1;k<=TOTAL;k++)); do
   f="${FILES[$((k-1))]}"
   case "${ACTION[$k]}" in
     SKIP)   csv_row "SKIPPED_COMPLIANT" "$f" "$f" "" "" "" "${DUR[$k]}" "$(fsize "$f")" "" "" "" "no" "${INFO[$k]}" ;;
-    BROKEN) csv_row "FAILED_UNREADABLE" "$f" "" "" "" "" "" "$(fsize "$f")" "" "" "" "no" "${INFO[$k]}" ;;
+    BROKEN) csv_row "FAILED_UNREADABLE" "$f" "" "" "" "" "" "$(fsize "$f")" "" "" "" "no" "${INFO[$k]}" unreadable ;;
   esac
 done
 

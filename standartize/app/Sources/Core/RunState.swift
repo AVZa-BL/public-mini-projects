@@ -16,6 +16,7 @@ struct RunState {
     struct Plan: Equatable {
         var total = 0, convert = 0, skip = 0, broken = 0
         var mediaSeconds = 0, bytes: Int64 = 0, estimateSeconds = 0
+        var predictedBytes: Int64 = 0   // 0: older script without a forecast
     }
 
     struct CurrentFile: Equatable {
@@ -35,7 +36,9 @@ struct RunState {
         let speed: Double
         let originalDeleted: String
         let reason: String
+        let code: String            // FailureKind code; "" for converted files
         var ok: Bool { return status == "CONVERTED" }
+        var grew: Bool { return ok && outputBytes > sourceBytes }
     }
 
     var phase: Phase = .starting
@@ -50,6 +53,10 @@ struct RunState {
     var converted = 0, failed = 0
     var bytesIn: Int64 = 0, bytesOut: Int64 = 0
     var results: [ResultRow] = []
+    /// Failures per FailureKind code, and every failed path (not capped like `results`).
+    var failureCounts: [String: Int] = [:]
+    var failedPaths: [String] = []
+    var grewFiles = 0               // converted files whose new file is bigger than the original
     var elapsed = 0
     var logPath = "", csvPath = "", errorLogPath = ""
     var doneKind: String? = nil
@@ -68,9 +75,9 @@ struct RunState {
         case let .scan(index, total, path):
             phase = .scanning
             scanIndex = index; scanTotal = total; scanPath = path
-        case let .plan(total, convert, skip, broken, media, bytes, estimate):
+        case let .plan(total, convert, skip, broken, media, bytes, estimate, predicted):
             plan = Plan(total: total, convert: convert, skip: skip, broken: broken,
-                        mediaSeconds: media, bytes: bytes, estimateSeconds: estimate)
+                        mediaSeconds: media, bytes: bytes, estimateSeconds: estimate, predictedBytes: predicted)
             overallETA = estimate
             if !dryRun && convert > 0 { phase = .converting }
         case let .broken(path):
@@ -87,15 +94,20 @@ struct RunState {
             current?.eta = fileEta
             overallPercent = overall
             overallETA = overallEta
-        case let .result(index, status, srcBytes, outBytes, el, speed, deleted, path, reason):
+        case let .result(index, status, srcBytes, outBytes, el, speed, deleted, path, reason, reasonCode):
+            var code = ""
             if status == "CONVERTED" {
                 converted += 1; bytesIn += srcBytes; bytesOut += outBytes
+                if outBytes > srcBytes { grewFiles += 1 }
             } else {
                 failed += 1
+                code = FailureKind.code(status: status, reasonCode: reasonCode)
+                failureCounts[code, default: 0] += 1
+                failedPaths.append(path)
             }
             results.insert(ResultRow(id: index, status: status, path: path, sourceBytes: srcBytes,
                                      outputBytes: outBytes, elapsed: el, speed: speed,
-                                     originalDeleted: deleted, reason: reason), at: 0)
+                                     originalDeleted: deleted, reason: reason, code: code), at: 0)
             if results.count > RunState.maxResults { results.removeLast(results.count - RunState.maxResults) }
             if let count = current?.count, count > 0, let plan = plan, plan.mediaSeconds == 0 {
                 overallPercent = Double(converted + failed) / Double(count) * 100
@@ -135,4 +147,23 @@ struct RunState {
     }
 
     var isRunning: Bool { return phase != .finished }
+
+    /// The text of an --only-list file that retries every failed file of this run.
+    var retryListText: String? {
+        guard !dryRun, !failedPaths.isEmpty else { return nil }
+        return failedPaths.joined(separator: "\n") + "\n"
+    }
+
+    /// Bytes saved so far by converted files (negative: they grew in total).
+    var savedBytes: Int64 { return bytesIn - bytesOut }
+
+    /// Failure groups, most common cause first: [(code, count)].
+    var failureGroups: [(code: String, count: Int)] {
+        return FailureKind.order.compactMap { c in failureCounts[c].map { (code: c, count: $0) } }
+    }
+
+    /// "2 length mismatch, 1 encode error"
+    var failureSummary: String {
+        return failureGroups.map { "\($0.count) \(FailureKind.label($0.code))" }.joined(separator: ", ")
+    }
 }

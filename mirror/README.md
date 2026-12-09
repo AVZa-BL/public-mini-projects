@@ -89,7 +89,14 @@ remove the macro-backed wrapper from the code.
   reads "Preview (Dry Run)".
 - **Deletion limit**: `MAX_DELETE`; a scan that would delete more real files
   than this refuses the target.
-- **Start Mirror / Stop**: Stop terminates the script, rsync and the pty
+- **Start Mirror** first runs a preview (the same as Dry run) and then shows
+  each drive's plan: files and size to copy and deletions, or why a drive
+  will be skipped ("not mounted", "refused: more deletions than the
+  deletion limit allows"), plus how many source files cannot be opened.
+  **Start Mirror** in that sheet starts the real run, which scans again
+  before it changes anything; **Cancel** changes nothing. The preview costs
+  one extra scan per target.
+- **Stop**: Stop terminates the script, rsync and the pty
   wrapper; the script's exit trap releases its lock, and the drives stay
   consistent because rsync only replaces a file after it has been copied
   completely. Quitting the app during a run asks first.

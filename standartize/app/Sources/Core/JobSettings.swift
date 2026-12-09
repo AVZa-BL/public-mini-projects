@@ -62,6 +62,8 @@ struct JobSettings: Equatable {
     var crf = 20
     var audioBitrateK = 160
     var originals: OriginalsPolicy = .delete
+    /// STD_NO_GROW: never a video bitrate above the source's.
+    var noGrow = false
 
     static let fpsChoices = [24, 25, 30, 50, 60]
     static let audioChoices = [96, 128, 160, 192, 256]
@@ -104,9 +106,11 @@ struct JobSettings: Equatable {
         return problems
     }
 
-    func arguments(scriptPath: String, dryRun: Bool) -> [String] {
+    /// `onlyList`: a file of source-relative paths; only those videos are processed.
+    func arguments(scriptPath: String, dryRun: Bool, onlyList: String? = nil) -> [String] {
         var args = [scriptPath, "--yes", "--encoder", encoder.rawValue]
         if dryRun { args.append("--dry-run") }
+        if let list = onlyList { args += ["--only-list", list] }
         if originals == .keep { args.append("--keep-originals") }
         args.append(source)
         args.append(logDir)
@@ -124,6 +128,7 @@ struct JobSettings: Equatable {
             "STD_VBR_MIN_K": String(minBitrateK),
             "STD_VBR_MAX_K": String(maxBitrateK),
             "STD_X264_CRF": String(crf),
+            "STD_NO_GROW": noGrow ? "1" : "0",
         ]
     }
 }

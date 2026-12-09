@@ -19,6 +19,16 @@ struct ContentView: View {
         }
         .padding(16)
         .frame(minWidth: 780, minHeight: 700)
+        .sheet(isPresented: $runner.showPlanReview, onDismiss: {
+            if runner.planReview != nil { runner.cancelPlan() }
+        }) {
+            if let review = runner.planReview {
+                PlanReviewView(review: review,
+                               driveName: { label in runner.configuration?.volumeName(forLabel: label) ?? label },
+                               onConfirm: { runner.confirmPlan() },
+                               onCancel: { runner.cancelPlan() })
+            }
+        }
         .alert(alertTitle, isPresented: $runner.showOutcomeAlert) {
             Button("OK") {}
         } message: {
@@ -157,6 +167,11 @@ struct ContentView: View {
     private var progressSection: some View {
         GroupBox("Progress") {
             VStack(alignment: .leading, spacing: 10) {
+                if runner.isPlanPreview {
+                    Label("Previewing first: nothing is changed until you confirm the plan.", systemImage: "eye")
+                        .font(.callout)
+                        .foregroundColor(.blue)
+                }
                 HStack(spacing: 8) {
                     statusIcon
                     Text(humanize(runner.model.statusText)).font(.headline)
@@ -175,7 +190,7 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                         .lineLimit(3)
                 } else if !runner.isRunning && runner.model.outcome == nil {
-                    Text("Choose the drives above and press Start Mirror. A preflight scan runs first and nothing is changed on a target until it passes.")
+                    Text("Choose the drives above and press Start Mirror. It previews first and shows each drive's plan (files, size, deletions); nothing is changed until you confirm.")
                         .font(.callout)
                         .foregroundColor(.secondary)
                 }
@@ -415,7 +430,11 @@ struct ContentView: View {
 
     private func start() {
         settings.persist()
-        runner.start(configuration)
+        if configuration.dryRun {
+            runner.start(configuration)
+        } else {
+            runner.startWithPlan(configuration)
+        }
     }
 
     private func refreshVolumes() {

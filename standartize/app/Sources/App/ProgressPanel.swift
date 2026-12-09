@@ -5,6 +5,8 @@ import AppKit
 struct ProgressPanel: View {
     let state: RunState
     @Binding var showOutput: Bool
+    /// Starts a run of only the failed files; nil hides the button.
+    var onRetryFailed: (() -> Void)? = nil
 
     var body: some View {
         GroupBox {
@@ -14,8 +16,9 @@ struct ProgressPanel: View {
                 if let plan = state.plan { planTiles(plan) }
                 if state.phase == .converting || (state.phase == .finished && !state.dryRun && state.plan != nil) { overall }
                 if let file = state.current, state.phase == .converting { currentFile(file) }
+                if !state.failureCounts.isEmpty { failureGroups }
                 if !state.results.isEmpty { resultsList }
-                if !state.brokenFiles.isEmpty && state.dryRun { brokenList }
+                if !state.brokenFiles.isEmpty { brokenList }
                 footer
             }
             .padding(6)
@@ -63,6 +66,11 @@ struct ProgressPanel: View {
             tile("To convert", "\(p.convert)", "\(Format.duration(p.mediaSeconds)) · \(Format.bytes(p.bytes))")
             tile("Already standard", "\(p.skip)", "skipped")
             tile("Unreadable", "\(p.broken)", "kept untouched", warn: p.broken > 0)
+            if p.predictedBytes > 0 {
+                let net = p.predictedBytes - p.bytes
+                tile("Predicted size", "~" + Format.bytes(p.predictedBytes),
+                     (net > 0 ? "+" : "−") + Format.bytes(abs(net)) + " vs now · rough", warn: net > 0)
+            }
             if state.dryRun {
                 tile("Estimated time", Format.duration(p.estimateSeconds), "rough, refined live during the run")
             } else if state.phase == .finished {
@@ -96,6 +104,13 @@ struct ProgressPanel: View {
                     .monospacedDigit().foregroundStyle(.secondary)
             }
             ProgressView(value: min(state.overallPercent, 100), total: 100)
+            if state.converted > 0 {
+                Text(verbatim: (state.savedBytes >= 0 ? "Saved so far: " : "Grew so far: ")
+                     + Format.bytes(abs(state.savedBytes))
+                     + (state.grewFiles > 0 ? " · \(state.grewFiles) file\(state.grewFiles == 1 ? "" : "s") got bigger" : ""))
+                    .font(.caption).monospacedDigit()
+                    .foregroundStyle(state.savedBytes >= 0 ? Color.secondary : Color.orange)
+            }
         }
     }
 
@@ -128,16 +143,44 @@ struct ProgressPanel: View {
                     Spacer()
                     if r.ok {
                         Text("\(Format.bytes(r.sourceBytes)) → \(Format.bytes(r.outputBytes)) · \(Format.duration(r.elapsed))")
-                            .foregroundStyle(.secondary).monospacedDigit()
+                            .foregroundStyle(r.grew ? Color.orange : Color.secondary).monospacedDigit()
+                            .help(r.grew ? "The new file is bigger than the original. Turn on \"Never above the source bitrate\" to avoid this." : "")
                     } else {
-                        Text(r.reason.isEmpty ? r.status : r.reason).foregroundStyle(.red).lineLimit(1)
-                            .help(r.reason)
+                        Text(verbatim: FailureKind.label(r.code) + (r.reason.isEmpty ? "" : ": " + r.reason))
+                            .foregroundStyle(.red).lineLimit(1)
+                            .help(r.reason + "\n\n" + FailureKind.hint(r.code))
                     }
                 }
                 .font(.caption)
             }
             .frame(minHeight: 120, maxHeight: 220)
         }
+    }
+
+    /// Failures grouped by cause, each with what to do next.
+    private var failureGroups: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(verbatim: "\(state.failed) failed — originals kept: \(state.failureSummary)")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.red)
+                Spacer()
+                if let retry = onRetryFailed, state.phase == .finished, state.retryListText != nil {
+                    Button { retry() } label: { Label("Retry failed (\(state.failedPaths.count))", systemImage: "arrow.clockwise") }
+                        .controlSize(.small)
+                        .help("Runs again on only the files that failed, with the current settings")
+                }
+            }
+            ForEach(state.failureGroups, id: \.code) { g in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: "\(g.count) × \(FailureKind.label(g.code))").font(.caption.weight(.semibold))
+                        .frame(minWidth: 150, alignment: .leading)
+                    Text(FailureKind.hint(g.code)).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.06)))
     }
 
     private var brokenList: some View {

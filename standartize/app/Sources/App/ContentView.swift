@@ -17,6 +17,7 @@ struct ContentView: View {
     @AppStorage("crf") private var crf = 20
     @AppStorage("audioK") private var audioK = 160
     @AppStorage("originals") private var originals: OriginalsPolicy = .delete
+    @AppStorage("noGrow") private var noGrow = false
 
     // Window-only flags. An ObservableObject instead of @State: the Command
     // Line Tools (no Xcode) cannot expand SwiftUI's @State macro.
@@ -27,7 +28,7 @@ struct ContentView: View {
         s.source = source; s.logDir = logDir
         s.resolution = resolution; s.fps = fps; s.encoder = encoder
         s.bitrateFactorPct = factor; s.minBitrateK = minK; s.maxBitrateK = maxK
-        s.crf = crf; s.audioBitrateK = audioK; s.originals = originals
+        s.crf = crf; s.audioBitrateK = audioK; s.originals = originals; s.noGrow = noGrow
         return s
     }
 
@@ -40,7 +41,10 @@ struct ContentView: View {
                 targetSection
                 parametersSection
                 actionBar
-                if let state = runner.state { ProgressPanel(state: state, showOutput: $flags.showOutput) }
+                if let state = runner.state {
+                    ProgressPanel(state: state, showOutput: $flags.showOutput,
+                                  onRetryFailed: retryAction)
+                }
             }
             .padding(16)
         }
@@ -57,8 +61,11 @@ struct ContentView: View {
             return true
         }
         .confirmationDialog("Delete the originals after converting?", isPresented: $flags.confirmDelete) {
-            Button("Convert and Delete Originals", role: .destructive) { runner.start(settings, dryRun: false) }
-            Button("Cancel", role: .cancel) {}
+            Button("Convert and Delete Originals", role: .destructive) {
+                runner.start(settings, dryRun: false, onlyList: flags.pendingOnlyList)
+                flags.pendingOnlyList = nil
+            }
+            Button("Cancel", role: .cancel) { flags.pendingOnlyList = nil }
         } message: {
             Text("Each original is deleted only after its new \(settings.tag) file passes every check (format, size, frame rate, audio, length, clean ending). Files that fail keep their original.")
         }
@@ -157,6 +164,12 @@ struct ContentView: View {
                     Button("Reset") { factor = 125; crf = 20; resetBitrates() }.controlSize(.small)
                 }
                 GridRow {
+                    Text("Size")
+                    Toggle("Never above the source bitrate (new files stay about as small as the originals)", isOn: $noGrow)
+                        .help("Caps the video bitrate at the source's, even below the minimum above. Low-bitrate sources then stay small; their quality is not raised.")
+                    EmptyView()
+                }
+                GridRow {
                     Text("Audio")
                     Picker("", selection: $audioK) {
                         ForEach(JobSettings.audioChoices, id: \.self) { a in Text("AAC stereo \(a) kb/s").tag(a) }
@@ -203,9 +216,7 @@ struct ContentView: View {
                 Button { runner.start(settings, dryRun: true) } label: { Label("Preview", systemImage: "eye") }
                     .help("Dry run: scan and show the plan, change nothing")
                     .disabled(!problems.isEmpty)
-                Button {
-                    if originals == .delete { flags.confirmDelete = true } else { runner.start(settings, dryRun: false) }
-                } label: { Label("Start", systemImage: "play.fill") }
+                Button { startRun(onlyList: nil) } label: { Label("Start", systemImage: "play.fill") }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!problems.isEmpty)
@@ -214,6 +225,36 @@ struct ContentView: View {
     }
 
     // MARK: - Helpers
+
+    private var retryAction: (() -> Void)? {
+        if busy || !problems.isEmpty { return nil }
+        return { retryFailed() }
+    }
+
+    private func startRun(onlyList: String?) {
+        if originals == .delete {
+            flags.pendingOnlyList = onlyList
+            flags.confirmDelete = true
+        } else {
+            runner.start(settings, dryRun: false, onlyList: onlyList)
+        }
+    }
+
+    /// Writes the failed paths of the last run to a list in the log folder and
+    /// runs again on only those files.
+    private func retryFailed() {
+        guard let text = runner.state?.retryListText else { return }
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let url = URL(fileURLWithPath: logDir).appendingPathComponent("retry_failed_\(stamp).txt")
+        do {
+            try FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            runner.reportStartupError("Could not write the retry list: \(error.localizedDescription)")
+            return
+        }
+        startRun(onlyList: url.path)
+    }
 
     private func resetBitrates() {
         let r = JobSettings.defaultRange(resolution, fps: fps)
@@ -267,7 +308,8 @@ struct ContentView: View {
         case .stopped?:
             return "\(s.converted) converted before stopping. The file in progress kept its original. Press Start to continue."
         default:
-            return "\(s.converted) converted, \(s.failed) failed (originals kept) in \(Format.duration(s.elapsed)). \(Format.bytes(s.bytesIn)) → \(Format.bytes(s.bytesOut))."
+            let why = s.failureSummary.isEmpty ? "" : " Failed: \(s.failureSummary)."
+            return "\(s.converted) converted, \(s.failed) failed (originals kept) in \(Format.duration(s.elapsed)). \(Format.bytes(s.bytesIn)) → \(Format.bytes(s.bytesOut)).\(why)"
         }
     }
 }
@@ -275,6 +317,7 @@ struct ContentView: View {
 final class ViewFlags: ObservableObject {
     @Published var confirmDelete = false
     @Published var showOutput = false
+    @Published var pendingOnlyList: String? = nil
 }
 
 /// Read-only path display that truncates in the middle.

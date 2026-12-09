@@ -47,3 +47,24 @@ jobs:
 
       - name: Run behavioral tests
         run: ./standartize/tests/test_standardize.sh
+
+  build-app:
+    # The Linux job compiles only Sources/Core; the SwiftUI window code is
+    # proven only by building the app on macOS.
+    name: Build the app (macOS)
+    needs: standardize-tests
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build the app (Apple silicon)
+        run: standartize/app/build_app.sh --arch arm64
+
+      - name: Check the built app
+        run: |
+          APP="standartize/app/build/Video Standardizer.app"
+          cmp "$APP/Contents/Resources/Standardize-720p30-macOS-v1.sh" standartize/Standardize-720p30-macOS-v1.sh
+          lipo -archs "$APP/Contents/MacOS/"*
+          codesign --verify --deep --strict "$APP"

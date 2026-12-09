@@ -113,6 +113,7 @@ arguments are used.
 | `--encoder x264` | Use the software encoder (`libx264`, CRF 20). It is slower (speed on your Mac not measured) and usually makes smaller files. |
 | `--size WxH` | Another output size, e.g. `--size 1920x1080` (see [Other standards](#other-standards)). |
 | `--fps N` | Another frame rate, e.g. `--fps 60`. |
+| `--only-list FILE` | Process only the videos listed in `FILE`, one path per line, relative to the source folder (as in the CSV and events). Unlisted videos are not scanned or touched. Used by the app's **Retry failed**. Example: `grep ',FAILED_' run.csv \| cut -d'"' -f2 \| sed "s#^$SRC/##" > retry.txt` |
 | `-h`, `--help` | Show the built-in help. |
 
 ### Other standards
@@ -133,6 +134,12 @@ All settings can also come from environment variables. The app uses these:
 | `STD_VBR_FACTOR_PCT` | `125` | Hardware encoder: output bitrate = source bitrate × this % … |
 | `STD_VBR_MIN_K`, `STD_VBR_MAX_K` | `1500`, `5000` | … limited to this range in kb/s |
 | `STD_X264_CRF` | `20` | Quality for `--encoder x264` (0–51, lower = better and larger) |
+| `STD_NO_GROW` | `0` | `1`: the video bitrate is never above the source's, even below `STD_VBR_MIN_K`, so a low-bitrate source is not inflated (x264: caps `-maxrate`). The new file can still be slightly bigger, because audio is re-encoded at the chosen bitrate. |
+
+The plan also prints **Predicted new size**: duration × (video + audio
+bitrate) per file. With the hardware encoder it is close, since the bitrate is
+set; with x264 (constant quality) it is rough. A dry run writes each file's
+prediction into the CSV's `out_bytes` column.
 | `STD_EVENTS` | `0` | `1` = print machine-readable progress lines (below) |
 
 Invalid values (odd sizes, `29.97` fps, `9000`–`5000` kb/s…) stop the script
@@ -190,10 +197,11 @@ script, bundled inside the app, so every safety rule below applies unchanged.
 | Area | What it does |
 |------|--------------|
 | **Target** | *Videos*: the folder to convert. Use **Choose…** or drop a folder on the window. *Logs*: where the `.log`/`.csv` go (default `~/Library/Logs/Video Standardizer`). |
-| **Parameters** | Resolution (480p · 720p · 1080p · 1440p · 4K), frame rate (24 · 25 · 30 · 50 · 60), encoder (hardware / x264), video quality (bitrate rule and range, or the x264 CRF slider), audio bitrate, and originals (delete after checks / keep as `name_720p30.mp4`). Choosing a resolution or frame rate resets the bitrate range to a sensible default (+50 % above 30 fps). All settings are remembered. |
-| **Preview** | Dry run: scans and shows the plan (to convert, already standard, unreadable, estimated time) and changes nothing. |
+| **Parameters** | Resolution (480p · 720p · 1080p · 1440p · 4K), frame rate (24 · 25 · 30 · 50 · 60), encoder (hardware / x264), video quality (bitrate rule and range, or the x264 CRF slider), audio bitrate, **Size** (*Never above the source bitrate*, `STD_NO_GROW=1`), and originals (delete after checks / keep as `name_720p30.mp4`). Choosing a resolution or frame rate resets the bitrate range to a sensible default (+50 % above 30 fps). All settings are remembered. |
+| **Preview** | Dry run: scans and shows the plan (to convert, already standard, unreadable, predicted size of the new files, estimated time) and changes nothing. |
 | **Start** | Converts. With *Delete originals* it asks for confirmation first. |
-| **Progress** | Scan progress, then an overall bar (files, % of total video time, time left), the current file with its own bar, speed and time left, ✓/✗ counters, a list of finished files with sizes or the reason for a failure, and **Open Log / Open CSV / Show Logs Folder / ffmpeg Errors**. *Script output* shows the raw text. The Dock icon shows the overall %. |
+| **Progress** | Scan progress, then an overall bar (files, % of total video time, time left), the current file with its own bar, speed and time left, ✓/✗ counters, failures grouped by cause with what to do about each (see *Reason codes* below), a list of finished files with sizes or the reason for a failure, unreadable files (also after real runs), and **Open Log / Open CSV / Show Logs Folder / ffmpeg Errors**. *Script output* shows the raw text. The Dock icon shows the overall %. |
+| **Retry failed** | After a run with failures, runs again on only the failed files (current settings; the list is saved as `retry_failed_<time>.txt` in the log folder and passed with `--only-list`). |
 | **Stop** (⌘.) | Stops after cleaning up: the file in progress keeps its original and its half-written copy is deleted. **Start** again continues where it stopped. Quitting during a run asks first and does the same. |
 
 **Build and install** (needs only the Xcode Command Line Tools, `xcode-select --install`):
@@ -216,16 +224,30 @@ reads one event line per step:
 |-------|--------|
 | `START` | version, width, height, fps, encoder, dry_run, keep_originals, log_dir, source |
 | `SCAN` | index, total, path |
-| `PLAN` | total, convert, skip, broken, video_seconds, bytes, estimate_seconds |
+| `PLAN` | total, convert, skip, broken, video_seconds, bytes, estimate_seconds, predicted_bytes |
 | `BROKEN` | path |
 | `FILE` | index, count, duration_s, bytes, "codec/audio,WxH,fps", path |
 | `PROG` | file_%, position_s, duration_s, speed_x, overall_%, overall_eta_s, file_eta_s |
-| `RESULT` | index, status, src_bytes, out_bytes, elapsed_s, speed_x, original_deleted, path, reason |
+| `RESULT` | index, status, src_bytes, out_bytes, elapsed_s, speed_x, original_deleted, path, reason, reason_code |
 | `SUMMARY` | converted, failed, skipped, broken, bytes_in, bytes_out, elapsed_s, log, csv, error_log |
 | `DONE` | dryrun · nothing · empty · complete · stopped · cancelled, log, csv |
 
 Paths are relative to the source folder. Without `STD_EVENTS=1` the script
 prints exactly as before.
+
+**Reason codes** (last `RESULT` field and last CSV column, empty for converted
+files; the run summary also prints failures "by reason"):
+
+| Code | Status | Meaning |
+|------|--------|---------|
+| `encode` | `FAILED_ENCODE` | ffmpeg exited with an error (often a damaged or unusual source) |
+| `nospace` | `FAILED_NOSPACE` | not enough free space for the new file plus the 10 GB reserve |
+| `duration` | `FAILED_VALIDATION` | the output's length differs from the source's (often a cut-off source) |
+| `decode_tail` | `FAILED_VALIDATION` | the last 10 s of the output do not decode cleanly |
+| `audio` | `FAILED_VALIDATION` | the source had audio, the output has none |
+| `format` | `FAILED_VALIDATION` | wrong codec, size, frame rate or pixel format, or the output is unreadable |
+| `replace` | `FAILED_REPLACE` | the checked output could not be moved into place |
+| `unreadable` | `FAILED_UNREADABLE` (CSV only) | the source has no decodable video stream; never touched |
 
 ---
 
@@ -297,7 +319,7 @@ Each run creates three files named after its start time, e.g. `standardize_20260
 | File | Content |
 |------|---------|
 | `.log` | Human-readable history: plan, every START / OK / FAIL line with timestamps, summary. |
-| `.csv` | One row per video (open in Excel/Numbers). Columns: `time, status, source, output, src_codec, src_resolution, src_fps, src_duration_s, src_bytes, out_bytes, elapsed_s, speed_x, original_deleted, reason` |
+| `.csv` | One row per video (open in Excel/Numbers). Columns: `time, status, source, output, src_codec, src_resolution, src_fps, src_duration_s, src_bytes, out_bytes, elapsed_s, speed_x, original_deleted, reason, reason_code` |
 | `_ffmpeg-errors.log` | Full ffmpeg error output for every failed file (only created when something fails). |
 
 `status` values: `CONVERTED`, `SKIPPED_COMPLIANT`, `FAILED_UNREADABLE`,
