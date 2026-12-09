@@ -46,7 +46,11 @@ struct ContentView: View {
         var notes: [String] = []
         let names = volumes.map { $0.name }
         let config = configuration
-        if !config.sourceName.isEmpty && !names.contains(config.sourceName) {
+        if config.isAppend {
+            if !config.appendFrom.isEmpty && !ContentView.isFolder(config.appendFrom) {
+                notes.append("The folder \"\(config.appendFrom)\" does not exist (is its drive mounted?).")
+            }
+        } else if !config.sourceName.isEmpty && !names.contains(config.sourceName) {
             notes.append("The source drive \"\(config.sourceName)\" is not mounted.")
         }
         for label in config.targetLabels {
@@ -59,8 +63,17 @@ struct ContentView: View {
 
     private var canStart: Bool {
         if runner.isRunning || !problems.isEmpty { return false }
+        if configuration.isAppend { return ContentView.isFolder(configuration.appendFrom) }
         return volumes.contains { $0.name == configuration.sourceName }
     }
+
+    private static func isFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// The run on screen (or about to start) is an append rather than a mirror.
+    private var isAppendRun: Bool { return runner.configuration?.isAppend ?? (settings.mode == .append) }
 
     /// Replaces the script's TARGET1/TARGET2 labels by the drive names.
     private func humanize(_ text: String) -> String {
@@ -81,8 +94,29 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                     GridRow {
-                        Text("Source").gridColumnAlignment(.trailing)
-                        volumePicker(selection: $settings.sourceName, placeholder: "Choose the source drive…")
+                        Text("Mode").gridColumnAlignment(.trailing)
+                        Picker("", selection: $settings.mode) {
+                            Text("Mirror: exact copy").tag(RunConfiguration.Mode.mirror)
+                            Text("Append: add only what is missing").tag(RunConfiguration.Mode.append)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(maxWidth: 420)
+                    }
+                    GridRow {
+                        Text("Source")
+                        if settings.mode == .append {
+                            HStack(spacing: 10) {
+                                Text(settings.appendFrom.isEmpty ? "No folder chosen" : settings.appendFrom)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .foregroundColor(settings.appendFrom.isEmpty ? .secondary : .primary)
+                                    .frame(maxWidth: 380, alignment: .leading)
+                                Button("Choose Folder…") { chooseAppendFolder() }
+                            }
+                        } else {
+                            volumePicker(selection: $settings.sourceName, placeholder: "Choose the source drive…")
+                        }
                     }
                     GridRow {
                         Text("Target 1")
@@ -98,7 +132,9 @@ struct ContentView: View {
                             TextField("34", text: $settings.subfolder)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 140)
-                            Text("on the source drive, mirrored to the same folder on each target")
+                            Text(settings.mode == .append
+                                 ? "on each target; files and subfolders it lacks are added from the source folder"
+                                 : "on the source drive, mirrored to the same folder on each target")
                                 .font(.callout)
                                 .foregroundColor(.secondary)
                         }
@@ -107,10 +143,12 @@ struct ContentView: View {
                         Text("Options")
                         HStack(spacing: 14) {
                             Toggle("Dry run (preview, nothing is changed)", isOn: $settings.dryRun)
-                            Text("Deletion limit")
-                            TextField("1000", text: $settings.maxDelete)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 72)
+                            if settings.mode == .mirror {
+                                Text("Deletion limit")
+                                TextField("1000", text: $settings.maxDelete)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 72)
+                            }
                             Button("Refresh Drives") { refreshVolumes() }
                         }
                     }
@@ -174,7 +212,7 @@ struct ContentView: View {
                 }
                 HStack(spacing: 8) {
                     statusIcon
-                    Text(humanize(runner.model.statusText)).font(.headline)
+                    Text(runner.model.outcome == nil ? humanize(runner.model.statusText) : alertTitle).font(.headline)
                     Spacer()
                     if runner.isRunning {
                         ProgressView().controlSize(.small)
@@ -190,7 +228,9 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                         .lineLimit(3)
                 } else if !runner.isRunning && runner.model.outcome == nil {
-                    Text("Choose the drives above and press Start Mirror. It previews first and shows each drive's plan (files, size, deletions); nothing is changed until you confirm.")
+                    Text(settings.mode == .append
+                         ? "Choose the source folder and the target drive(s) above and press Start Append. It previews first and shows how many missing files each drive gets; nothing is changed until you confirm, and nothing on a target is ever overwritten or deleted."
+                         : "Choose the drives above and press Start Mirror. It previews first and shows each drive's plan (files, size, deletions); nothing is changed until you confirm.")
                         .font(.callout)
                         .foregroundColor(.secondary)
                 }
@@ -274,8 +314,8 @@ struct ContentView: View {
         switch outcome {
         case .pending: return "waiting"
         case .running: return "in progress"
-        case .ok: return "mirrored"
-        case .partial: return "mirrored, with skipped files"
+        case .ok: return isAppendRun ? "missing files added" : "mirrored"
+        case .partial: return isAppendRun ? "added, with skipped files" : "mirrored, with skipped files"
         case .failed: return "failed"
         case .notMounted: return "not mounted, skipped"
         }
@@ -294,7 +334,8 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(targetTitle(target))
                 if let files = target.planFiles, let size = target.planSize {
-                    Text("Plan: \(files) file(s), \(size) to copy, \(target.planDeletions ?? 0) deletion(s)")
+                    Text(isAppendRun ? "Plan: \(files) missing file(s), \(size) to copy"
+                                     : "Plan: \(files) file(s), \(size) to copy, \(target.planDeletions ?? 0) deletion(s)")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -398,7 +439,7 @@ struct ContentView: View {
             if runner.isRunning {
                 Button("Stop", role: .destructive) { runner.stop() }
             } else {
-                Button(settings.dryRun ? "Preview (Dry Run)" : "Start Mirror") { start() }
+                Button(settings.dryRun ? "Preview (Dry Run)" : (settings.mode == .append ? "Start Append" : "Start Mirror")) { start() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
                     .disabled(!canStart)
@@ -409,12 +450,13 @@ struct ContentView: View {
     // MARK: - Alert
 
     private var alertTitle: String {
+        let job = isAppendRun ? "Append" : "Mirror"
         switch runner.model.outcome {
-        case .success?: return "Mirror completed"
-        case .successWithWarnings?: return "Mirror completed with warnings"
-        case .failure?: return "Mirror failed"
-        case .stopped?: return "Mirror stopped"
-        case nil: return "Mirror finished"
+        case .success?: return "\(job) completed"
+        case .successWithWarnings?: return "\(job) completed with warnings"
+        case .failure?: return "\(job) failed"
+        case .stopped?: return "\(job) stopped"
+        case nil: return "\(job) finished"
         }
     }
 
@@ -434,6 +476,22 @@ struct ContentView: View {
             runner.start(configuration)
         } else {
             runner.startWithPlan(configuration)
+        }
+    }
+
+    private func chooseAppendFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.prompt = "Choose"
+        panel.message = "Choose the folder whose files and subfolders are added to the target folder(s) where they are missing."
+        if !settings.appendFrom.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: settings.appendFrom)
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            settings.appendFrom = url.path
         }
     }
 

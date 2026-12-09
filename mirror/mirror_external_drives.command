@@ -42,6 +42,18 @@ DELETE_LIMIT_STATUS=100
 WRITE_PROBE_PATHS=("")
 SCAN_OUTPUT_FILE=""
 PROGRESS_STATE_FILE=""
+# Append mode: an absolute folder (anywhere, not only a drive under /Volumes)
+# whose files and subfolders are copied into each target folder only where the
+# target does not have them yet. Nothing on a target is overwritten or deleted,
+# and no version record is written. Empty means an exact mirror (the default).
+APPEND_FROM=${APPEND_FROM:-}
+if [ -n "$APPEND_FROM" ]; then
+  JOB=append
+  JOB_HEADING=Appending
+else
+  JOB=mirror
+  JOB_HEADING=Mirroring
+fi
 
 # Started by hand (a terminal on stdin): ask which of the three drives is the
 # source before anything else, through the selector, which then re-runs this
@@ -49,7 +61,7 @@ PROGRESS_STATE_FILE=""
 # ASK_SOURCE=0 skips the question for an interactive run.
 ASK_SOURCE=${ASK_SOURCE:-1}
 MIRROR_SELECTED=${MIRROR_SELECTED:-0}
-if [ -t 0 ] && [ "$ASK_SOURCE" = "1" ] && [ "$MIRROR_SELECTED" != "1" ]; then
+if [ -t 0 ] && [ "$ASK_SOURCE" = "1" ] && [ "$MIRROR_SELECTED" != "1" ] && [ -z "$APPEND_FROM" ]; then
   SELECTOR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/select_source_and_mirror.command"
   if [ -x "$SELECTOR" ]; then
     exec env DRIVE_A="$SOURCE_VOLUME_NAME" DRIVE_B="$TARGET1_VOLUME_NAME" \
@@ -265,22 +277,50 @@ target1_dir="$target1_volume/$TARGET1_SUBFOLDER"
 target2_volume="$VOLUMES_ROOT/$TARGET2_VOLUME_NAME"
 target2_dir="$target2_volume/$TARGET2_SUBFOLDER"
 
-[ "$target1_dir" != "$source_dir" ] || fail "TARGET1 resolves to the source folder."
-[ "$target2_dir" != "$source_dir" ] || fail "TARGET2 resolves to the source folder."
-
-volume_is_mounted "$source_volume" || fail "Source volume is not mounted: $source_volume"
+if [ -n "$APPEND_FROM" ]; then
+  case "$APPEND_FROM" in
+    *[[:cntrl:]]*) fail "APPEND_FROM may not contain control characters (such as a line break)." ;;
+    /*) ;;
+    *) fail "APPEND_FROM must be an absolute folder path: $APPEND_FROM" ;;
+  esac
+  strip_trailing_slashes "$APPEND_FROM"
+  [ -n "$REPLY" ] || fail "APPEND_FROM may not be the root folder /."
+  source_dir=$REPLY
+  [ -d "$source_dir" ] || fail "Source folder does not exist: $source_dir"
+  # Appending a folder into one inside it would copy the target into itself; the reverse is a mistyped folder.
+  # Compared after resolving links, so two spellings of one folder count as the same.
+  source_real=$(CDPATH='' cd -P -- "$source_dir" && pwd) || fail "Cannot open the source folder: $source_dir"
+  for target_dir in "$target1_dir" "$target2_dir"; do
+    [ -d "$target_dir" ] || continue
+    target_real=$(CDPATH='' cd -P -- "$target_dir" && pwd) || continue
+    case "$target_real/" in
+      "$source_real/"*) fail "The target folder $target_dir is inside the source folder $source_dir." ;;
+    esac
+    case "$source_real/" in
+      "$target_real/"*) fail "The source folder $source_dir is inside the target folder $target_dir." ;;
+    esac
+  done
+  echo "INFO: Append mode: copying from $source_dir only the files and folders that each target folder does not have yet; nothing on a target is overwritten or deleted."
+else
+  [ "$target1_dir" != "$source_dir" ] || fail "TARGET1 resolves to the source folder."
+  [ "$target2_dir" != "$source_dir" ] || fail "TARGET2 resolves to the source folder."
+  volume_is_mounted "$source_volume" || fail "Source volume is not mounted: $source_volume"
+fi
 [ -d "$source_dir" ] || fail "Source folder does not exist: $source_dir"
 
 # With the default policy the copy leaves AppleDouble files and .DS_Store out (see the rsync flags below), so
 # they are not source content: a source that holds nothing else is empty, and must not wipe the targets.
-if [ "$COPY_APPLE_METADATA_FILES" = "0" ]; then
-  source_items=$(find "$source_dir" -mindepth 1 -maxdepth 1 ! -name '._*' ! -name '.DS_Store' -print | wc -l | tr -d ' ')
-  source_items_note=" (not counting ._* and .DS_Store files)"
-else
-  source_items=$(find "$source_dir" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d ' ')
-  source_items_note=""
+# MIN_SOURCE_ITEMS guards the deletions, so an append, which deletes nothing, takes any source.
+if [ -z "$APPEND_FROM" ]; then
+  if [ "$COPY_APPLE_METADATA_FILES" = "0" ]; then
+    source_items=$(find "$source_dir" -mindepth 1 -maxdepth 1 ! -name '._*' ! -name '.DS_Store' -print | wc -l | tr -d ' ')
+    source_items_note=" (not counting ._* and .DS_Store files)"
+  else
+    source_items=$(find "$source_dir" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d ' ')
+    source_items_note=""
+  fi
+  [ "$source_items" -ge "$MIN_SOURCE_ITEMS" ] || fail "Source has only $source_items top-level item(s)$source_items_note; minimum is $MIN_SOURCE_ITEMS."
 fi
-[ "$source_items" -ge "$MIN_SOURCE_ITEMS" ] || fail "Source has only $source_items top-level item(s)$source_items_note; minimum is $MIN_SOURCE_ITEMS."
 command -v "$RSYNC_BIN" >/dev/null 2>&1 || fail "rsync was not found: $RSYNC_BIN"
 echo "INFO: rsync: $(command -v "$RSYNC_BIN") ($("$RSYNC_BIN" --version 2>&1 | head -n 1))"
 
@@ -297,9 +337,28 @@ else
   echo "INFO: All source entries are readable."
 fi
 
-rsync_flags=(-a --delete-after --stats)
-[ "$SHOW_PROGRESS" = "0" ] || rsync_flags+=(--progress)
 rsync_help=$("$RSYNC_BIN" --help 2>&1 || true)
+if [ -n "$APPEND_FROM" ]; then
+  # --ignore-existing skips every path the target already has, whatever its size or date. An rsync that lacks
+  # it, or ignores it, would update changed files, so it is first tried on a scratch file of a different size:
+  # unless that file is left exactly as it was, no append runs.
+  append_probe=$(mktemp -d "${TMPDIR:-/tmp}/drive-mirror-append-probe.XXXXXX") ||
+    fail "Cannot create a temporary folder to check rsync's --ignore-existing."
+  mkdir "$append_probe/from" "$append_probe/to"
+  printf 'newer and longer\n' > "$append_probe/from/probe"
+  printf 'kept\n' > "$append_probe/to/probe"
+  "$RSYNC_BIN" -a --ignore-existing "$append_probe/from/" "$append_probe/to/" > /dev/null 2>&1
+  probe_status=$?
+  probe_content=$(cat "$append_probe/to/probe" 2>/dev/null)
+  rm -rf "$append_probe"
+  if [ "$probe_status" -ne 0 ] || [ "$probe_content" != "kept" ]; then
+    fail "This rsync ($RSYNC_BIN) does not leave existing files alone with --ignore-existing (status $probe_status), so it cannot append safely. Install GNU rsync (brew install rsync) and set RSYNC_BIN."
+  fi
+  rsync_flags=(-a --ignore-existing --stats)
+else
+  rsync_flags=(-a --delete-after --stats)
+fi
+[ "$SHOW_PROGRESS" = "0" ] || rsync_flags+=(--progress)
 if [ "$COPY_APPLE_METADATA_FILES" = "0" ]; then
   # AppleDouble files are transient metadata proxies. Finder can remove one
   # between rsync's scan and transfer, producing ENOENT/unexpected-EOF errors.
@@ -349,7 +408,10 @@ scan_flags=(--dry-run)
 # rsync version can delete.
 transfer_flags=()
 max_delete_backstop=0
-if [ "$MAX_DELETE" = "0" ]; then
+if [ -n "$APPEND_FROM" ]; then
+  # No delete option at all: an append cannot delete, so no backstop is needed.
+  transfer_flags=("${rsync_flags[@]}")
+elif [ "$MAX_DELETE" = "0" ]; then
   for flag in "${rsync_flags[@]}"; do
     case "$flag" in
       --delete-after) ;;
@@ -364,7 +426,7 @@ else
 fi
 # The transfer must name each file it copies so progress can be reported.
 [ "$rsync_itemized" = "1" ] || transfer_flags+=(--verbose)
-if [ "$MAX_DELETE" = "none" ]; then
+if [ "$MAX_DELETE" = "none" ] && [ -z "$APPEND_FROM" ]; then
   echo "WARNING: MAX_DELETE=none; target deletions are not limited."
 fi
 echo "INFO: rsync flags: ${rsync_flags[*]}"
@@ -840,7 +902,7 @@ purge_sidecar_files() {
 }
 
 purge_sidecars_before_transfer() {
-  [ "$COPY_APPLE_METADATA_FILES" = "0" ] && [ "$DRYRUN" = "0" ] || return 0
+  [ "$COPY_APPLE_METADATA_FILES" = "0" ] && [ "$DRYRUN" = "0" ] && [ -z "$APPEND_FROM" ] || return 0
   purge_sidecar_files "$1" "$2" "stale"
 }
 
@@ -854,7 +916,8 @@ purge_sidecars_before_transfer() {
 # failed rather than as a mirror with warnings.
 purge_sidecars() {
   local label=$1 destination=$2 dirs_removed conflicts dir rel
-  [ "$COPY_APPLE_METADATA_FILES" = "0" ] && [ "$DRYRUN" = "0" ] || return 0
+  # An append never deletes anything on a target, sidecars included.
+  [ "$COPY_APPLE_METADATA_FILES" = "0" ] && [ "$DRYRUN" = "0" ] && [ -z "$APPEND_FROM" ] || return 0
   purge_sidecar_files "$label" "$destination" "remaining"
   dirs_removed=0
   conflicts=0
@@ -888,11 +951,47 @@ count_regular_files() {
   fi
 }
 
+# After an append the target holds more than the source, so counts say nothing: instead every source file must
+# now be a file on the target (a folder in its way is kept, and reported here). A file the source lists but
+# cannot open (see scan_unreadable_entries) is not copied.
+verify_append() {
+  local label=$1 destination=$2 file rel total=0 missing=0 ghosts=0 first=""
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    total=$((total + 1))
+    rel=${file#"$source_dir"/}
+    [ -f "$destination/$rel" ] && continue
+    if [ ! -e "$file" ]; then
+      ghosts=$((ghosts + 1))
+    else
+      missing=$((missing + 1))
+      [ -n "$first" ] || first=$rel
+    fi
+  done <<FILE_LIST
+$(if [ "$COPY_APPLE_METADATA_FILES" = "0" ]; then
+    find "$source_dir" -type f ! -name '._*' ! -name '.DS_Store' 2>/dev/null
+  else
+    find "$source_dir" -type f 2>/dev/null
+  fi)
+FILE_LIST
+  if [ "$missing" -gt 0 ]; then
+    echo "WARNING: $label verification: $missing of $total source file(s) are not on the target, for example '$first'. See the rsync messages above."
+  elif [ "$ghosts" -gt 0 ]; then
+    echo "INFO: $label verification: all $total source file(s) are on the target except $ghosts known unreadable source file(s)."
+  else
+    echo "INFO: $label verification: all $total source file(s) are on the target."
+  fi
+}
+
 verify_target() {
   local label=$1
   local destination=$2
   local src_count dst_count ghost_count=0
   [ "$DRYRUN" = "0" ] || return 0
+  if [ -n "$APPEND_FROM" ]; then
+    verify_append "$label" "$destination"
+    return
+  fi
   src_count=$(count_regular_files "$source_dir")
   dst_count=$(count_regular_files "$destination")
   if [ "$source_unreadable_count" -gt 0 ]; then
@@ -934,7 +1033,7 @@ mirror_target() {
     set_result "$label" failed
     return
   fi
-  echo "--- Mirroring to $label: $destination ---"
+  echo "--- $JOB_HEADING to $label: $destination ---"
   while [ "$attempt" -le "$max_attempts" ]; do
     rsync_status=0
     run_rsync_attempt "$label" "$destination" || rsync_status=$?
@@ -942,7 +1041,7 @@ mirror_target() {
     if [ "$rsync_status" -eq 0 ]; then
       purge_sidecars "$label" "$destination" || { target_unmirrored "$label" "$destination"; return; }
       succeeded=$((succeeded + 1))
-      echo "SUCCESS: $label mirror completed on attempt $attempt of $max_attempts."
+      echo "SUCCESS: $label $JOB completed on attempt $attempt of $max_attempts."
       verify_target "$label" "$destination"
       set_result "$label" ok
       return
@@ -956,7 +1055,7 @@ mirror_target() {
       purge_sidecars "$label" "$destination" || { target_unmirrored "$label" "$destination"; return; }
       succeeded=$((succeeded + 1))
       partial=$((partial + 1))
-      echo "SUCCESS (with warnings): $label mirror completed on attempt $attempt of $max_attempts; rsync status $rsync_status means some source files could not be read and were skipped (see WARNING lines above)."
+      echo "SUCCESS (with warnings): $label $JOB completed on attempt $attempt of $max_attempts; rsync status $rsync_status means some source files could not be read and were skipped (see WARNING lines above)."
       verify_target "$label" "$destination"
       set_result "$label" partial
       return
@@ -979,7 +1078,7 @@ mirror_target() {
 
   failed=$((failed + 1))
   set_result "$label" failed
-  echo "ERROR: $label mirror failed after $max_attempts attempt(s); last rsync status was $rsync_status."
+  echo "ERROR: $label $JOB failed after $max_attempts attempt(s); last rsync status was $rsync_status."
 }
 
 mirror_target "TARGET1" "$target1_volume" "$target1_dir"
@@ -990,7 +1089,8 @@ echo "Drive Mirror finished at $(date '+%Y-%m-%d %H:%M:%S')"
 if [ "$succeeded" -eq 0 ]; then
   fail "All attempted target mirrors failed ($failed of $attempted)."
 fi
-if [ "$VERSION_RECORDS" = "1" ] && [ "$DRYRUN" = "0" ]; then
+# An append is not a mirror: the target holds more than the source, so no version is recorded.
+if [ "$VERSION_RECORDS" = "1" ] && [ "$DRYRUN" = "0" ] && [ -z "$APPEND_FROM" ]; then
   record_mirror_version
 fi
 if [ "$failed" -gt 0 ]; then

@@ -46,6 +46,8 @@ final class MirrorRunner: ObservableObject {
     }
 
     var outcome: RunOutcome? { return model.outcome }
+    /// "append" or "mirror", for the messages of the current run.
+    var jobName: String { return configuration?.isAppend == true ? "append" : "mirror" }
     var logFilePath: String? { return model.logFile }
 
     func start(_ configuration: RunConfiguration) {
@@ -90,7 +92,7 @@ final class MirrorRunner: ObservableObject {
         }
         self.process = process
         isRunning = true
-        let what = configuration.dryRun ? "a dry run (preview only)" : "the mirror"
+        let what = configuration.dryRun ? "a dry run (preview only)" : "the \(jobName)"
         append("Started \(what) with the script bundled in this app (version \(AppInfo.versionString(info: Bundle.main.infoDictionary))).", kind: .info)
 
         let handle = pipe.fileHandleForReading
@@ -170,10 +172,10 @@ final class MirrorRunner: ObservableObject {
         if isPlanPreview {
             isPlanPreview = false
             if !stopRequested {
-                let review = PlanReview(model: model)
+                let review = PlanReview(model: model, isAppend: configuration?.isAppend == true)
                 planReview = review
-                append(review.canProceed ? "Preview finished: confirm the plan to start the mirror."
-                                         : "Preview finished: nothing can be mirrored with these settings.",
+                append(review.canProceed ? "Preview finished: confirm the plan to start the \(jobName)."
+                                         : "Preview finished: nothing can be \(review.isAppend ? "appended" : "mirrored") with these settings.",
                        kind: review.canProceed ? .info : .warning)
                 NSSound(named: NSSound.Name("Tink"))?.play()
                 showPlanReview = true
@@ -185,10 +187,10 @@ final class MirrorRunner: ObservableObject {
         let kind: LogLine.Kind
         switch model.outcome {
         case .success?:
-            closing = "Finished: the mirror completed without warnings (exit status \(status))."
+            closing = "Finished: the \(jobName) completed without warnings (exit status \(status))."
             kind = .success
         case .successWithWarnings?:
-            closing = "Finished: the mirror completed with warnings (exit status \(status)); see the lines above."
+            closing = "Finished: the \(jobName) completed with warnings (exit status \(status)); see the lines above."
             kind = .warning
         case .failure(let reason)?:
             closing = "Failed (exit status \(status)): \(reason)"

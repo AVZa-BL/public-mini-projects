@@ -16,7 +16,7 @@ struct OutputParser {
         if let rest = strip("Drive Mirror finished at ", from: line) { return .finished(rest) }
         if let rest = strip("Log: ", from: line) { return .logFile(rest) }
 
-        if let rest = strip("--- Mirroring to ", from: line) {
+        if let rest = strip("--- Mirroring to ", from: line) ?? strip("--- Appending to ", from: line) {
             var body = rest
             if body.hasSuffix(" ---") { body = String(body.dropLast(4)) }
             if let separator = body.range(of: ": ") {
@@ -31,20 +31,20 @@ struct OutputParser {
         if let rest = strip("WARNING: ", from: line) { return parseWarning(rest, line: line) }
         if let rest = strip("SUCCESS (with warnings): ", from: line) {
             if rest.hasPrefix("All ") { return .summary(.successWithWarnings, line) }
-            if let parts = splitLabel(rest), parts.rest.hasPrefix("mirror completed") {
+            if let parts = splitLabel(rest), OutputParser.isJobCompleted(parts.rest) {
                 return .targetOutcome(label: parts.label, outcome: .partial, text: line)
             }
             return .other(line)
         }
         if let rest = strip("SUCCESS: ", from: line) {
             if rest.hasPrefix("All ") { return .summary(.success, line) }
-            if let parts = splitLabel(rest), parts.rest.hasPrefix("mirror completed") {
+            if let parts = splitLabel(rest), OutputParser.isJobCompleted(parts.rest) {
                 return .targetOutcome(label: parts.label, outcome: .ok, text: line)
             }
             return .other(line)
         }
         if let rest = strip("ERROR: ", from: line) {
-            if let parts = splitLabel(rest), parts.rest.hasPrefix("mirror ") {
+            if let parts = splitLabel(rest), parts.rest.hasPrefix("mirror ") || parts.rest.hasPrefix("append ") {
                 return .targetOutcome(label: parts.label, outcome: .failed, text: line)
             }
             if rest.hasPrefix("All attempted target mirrors failed") { return .summary(.failure, line) }
@@ -70,6 +70,11 @@ struct OutputParser {
         if text.hasSuffix("\r") { text.removeLast() }
         text = text.replacingOccurrences(of: "\u{04}", with: "")
         return text.replacingOccurrences(of: "\r", with: "")
+    }
+
+    /// "mirror completed ..." or, for an append (APPEND_FROM), "append completed ...".
+    static func isJobCompleted(_ text: String) -> Bool {
+        return text.hasPrefix("mirror completed") || text.hasPrefix("append completed")
     }
 
     static func isItemized(_ line: String) -> Bool {
@@ -108,7 +113,7 @@ struct OutputParser {
         if tail.hasPrefix("is not mounted; skipping") {
             return .targetOutcome(label: label, outcome: .notMounted, text: line)
         }
-        if tail.hasPrefix("verification: file counts match") {
+        if tail.hasPrefix("verification: file counts match") || tail.hasPrefix("verification: all ") {
             return .verification(label: label, matched: true, text: tail)
         }
         if let planText = strip("plan: ", from: tail), let plan = parsePlan(planText) {
@@ -135,7 +140,7 @@ struct OutputParser {
             return .unreadableSource(count: count)
         }
         if let parts = splitLabel(rest) {
-            if parts.rest.hasPrefix("verification: file counts differ") {
+            if parts.rest.hasPrefix("verification: ") {
                 return .verification(label: parts.label, matched: false, text: parts.rest)
             }
             if let retry = parseRetry(parts.rest) {

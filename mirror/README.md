@@ -82,9 +82,17 @@ remove the macro-backed wrapper from the code.
   can be "None". A remembered drive that is not mounted shows "(not
   mounted)"; the source must be mounted to start, an unmounted target is
   skipped exactly as the script does.
+- **Mode**: *Mirror* (the default) makes each target an exact copy of the
+  source. *Append* instead adds files from any folder you choose with
+  **Choose Folder…** (on a drive or on the Mac) to each target folder, but
+  only the files and subfolders that the target does not have yet: a file
+  whose path already exists on the target is left as it is, even if its size
+  or date differs, and nothing on a target is deleted. See "Appending from a
+  folder" below.
 - **Folder**: the folder mirrored from the source and written to the same
   folder on each target (`34` by default). The same safety rules as
-  `SOURCE_SUBFOLDER` apply.
+  `SOURCE_SUBFOLDER` apply. In Append mode it is only the folder on each
+  target.
 - **Dry run**: runs the preflight scans only and changes nothing; the button
   reads "Preview (Dry Run)".
 - **Deletion limit**: `MAX_DELETE`; a scan that would delete more real files
@@ -194,6 +202,31 @@ a terminal (automation) use the configured defaults and never ask;
 `ASK_SOURCE=0` does the same for an interactive run. Started standalone, the
 selector takes its drive names from `DRIVE_A`, `DRIVE_B`, `DRIVE_C` (defaults
 `SSDport CH1`, `HDD 2tb`, `AZ`) and the folder from `SUBFOLDER` (default `34`).
+
+## Appending from a folder
+
+`APPEND_FROM` switches the script from an exact mirror to an append: the
+absolute folder it names (anywhere, not only a drive under `/Volumes`) is
+copied into each target folder with `rsync --ignore-existing` and no delete
+option. A path that already exists on the target is skipped whatever its
+size or date, so nothing is overwritten; nothing is deleted, Apple metadata
+sidecars included; no version record is written, because the target is then
+not a mirror of the source. The deletion limit and `MIN_SOURCE_ITEMS` do not
+apply, and the source drive settings are ignored.
+
+```sh
+DRYRUN=1 APPEND_FROM="$HOME/Movies/new clips" ./mirror_external_drives.command   # preview
+APPEND_FROM="$HOME/Movies/new clips" ./mirror_external_drives.command
+```
+
+Before anything else, the script checks in a scratch folder that this rsync
+really leaves an existing file alone with `--ignore-existing`, and refuses to
+run otherwise. It also refuses a source folder and a target folder that
+contain each other. After each target it checks that every source file now
+exists there (`verification: all <n> source file(s) are on the target`). A
+target path in the way, a folder where the source has a file or a file where
+the source has a folder, is kept, and the source files that could not be
+added because of it are reported in that check.
 
 ## Version records
 
@@ -444,6 +477,7 @@ Defaults can be overridden for one invocation with environment variables:
 | `VERSION_RECORDS` | `1` | Write `<folder>.mirror-version.txt` / `.mirror-history.log` at the drive roots; `0` disables |
 | `VIDEO_EXTENSIONS` | `mp4 m4v mov …` | Extensions counted as videos in the version record |
 | `RSYNC_BIN` | `rsync` | rsync executable to use |
+| `APPEND_FROM` | empty | Absolute folder to append from instead of mirroring (see "Appending from a folder") |
 
 A subfolder is a plain relative path of real names below the volume (`34`, `Projects/34`). A script run is refused
 before anything is copied if it contains a `.` or `..` part, an empty part (`a//b`), starts with `/`, or contains control

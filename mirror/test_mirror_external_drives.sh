@@ -1172,6 +1172,97 @@ run_mirror MIN_SOURCE_ITEMS=5 DRYRUN=1 || {
 }
 pass=$((pass + 1)); echo "ok $pass - Apple sidecars do not make an empty source look non-empty"
 
+# --- append from a folder (APPEND_FROM) --------------------------------------
+
+# new_append_case NAME: $INCOMING (outside the fake /Volumes) holds two files
+# that TARGET1 already has, with other contents, and three it lacks, one of
+# them in a folder TARGET1 does not have; TARGET1 also has a file and a sidecar
+# of its own.
+new_append_case() {
+  new_case "$1"
+  INCOMING="$CASE/incoming"
+  mkdir -p "$INCOMING/nested" "$INCOMING/newdir/deep" "$VOLUMES/target1/34/nested"
+  printf 'from incoming\n' > "$INCOMING/file.txt"
+  printf 'new\n' > "$INCOMING/new.txt"
+  printf 'from incoming, longer\n' > "$INCOMING/nested/value.txt"
+  printf 'added\n' > "$INCOMING/nested/added.txt"
+  printf 'clip\n' > "$INCOMING/newdir/deep/clip.mp4"
+  printf 'on target\n' > "$VOLUMES/target1/34/file.txt"
+  printf 'target nested\n' > "$VOLUMES/target1/34/nested/value.txt"
+  printf 'only here\n' > "$VOLUMES/target1/34/only-on-target.txt"
+  printf 'sidecar\n' > "$VOLUMES/target1/34/._only-on-target.txt"
+}
+
+assert_log() { grep -Fq -- "$1" "$CASE/output.log" || { echo "FAIL: $2: no line '$1'"; exit 1; }; }
+
+assert_target1_untouched() {
+  if [ "$(cat "$VOLUMES/target1/34/file.txt")" != "on target" ] ||
+    [ "$(cat "$VOLUMES/target1/34/nested/value.txt")" != "target nested" ]; then
+    echo "FAIL: $1: an existing target file was overwritten"; exit 1
+  fi
+  assert_file "$VOLUMES/target1/34/only-on-target.txt"
+  assert_file "$VOLUMES/target1/34/._only-on-target.txt"
+}
+
+new_append_case append_adds_only_missing
+mkdir -p "$VOLUMES/target2/34"
+# MIN_SOURCE_ITEMS guards deletions; an append of four entries must not need five.
+run_mirror APPEND_FROM="$INCOMING/" MIN_SOURCE_ITEMS=5 DRYRUN=1 || {
+  echo "FAIL: append preview failed"; exit 1;
+}
+assert_absent "$VOLUMES/target1/34/new.txt"
+assert_log 'INFO: TARGET1 plan: 3 file(s), ' "append preview plans only the missing files"
+assert_log 'INFO: TARGET2 plan: 5 file(s), ' "append preview plans only the missing files"
+run_mirror APPEND_FROM="$INCOMING" MIN_SOURCE_ITEMS=5 || { echo "FAIL: append failed"; exit 1; }
+for f in new.txt nested/added.txt newdir/deep/clip.mp4; do
+  assert_file "$VOLUMES/target1/34/$f"
+  assert_file "$VOLUMES/target2/34/$f"
+done
+assert_target1_untouched "append"
+assert_log '--- Appending to TARGET1: ' "append outcome"
+assert_log 'SUCCESS: TARGET1 append completed on attempt 1' "append outcome"
+assert_log 'INFO: TARGET1 verification: all 5 source file(s) are on the target.' "append verification"
+assert_absent "$VOLUMES/target1/34.mirror-version.txt"
+assert_absent "$VOLUMES/source/34.mirror-version.txt"
+# A folder in the way of a source file is kept, and the file reported as not added.
+rm "$VOLUMES/target1/34/new.txt" && mkdir "$VOLUMES/target1/34/new.txt"
+run_mirror APPEND_FROM="$INCOMING" || { echo "FAIL: repeated append failed"; exit 1; }
+assert_log 'INFO: TARGET1 plan: 0 file(s), 0 KB to copy; 0 deletion(s).' "a repeated append finds nothing to copy"
+assert_log "WARNING: TARGET1 verification: 1 of 5 source file(s) are not on the target, for example 'new.txt'." "a folder in the way"
+[ -d "$VOLUMES/target1/34/new.txt" ] || { echo "FAIL: the folder in the way was replaced"; exit 1; }
+assert_target1_untouched "repeated append"
+pass=$((pass + 1)); echo "ok $pass - append copies only missing files and folders, overwrites and deletes nothing"
+
+# An rsync that drops --ignore-existing would overwrite: the probe must catch it before any target is touched.
+new_append_case append_refusals
+cat > "$CASE/overwriting-rsync" <<'EOF'
+#!/bin/bash
+args=()
+for a in "$@"; do [ "$a" = --ignore-existing ] || args+=("$a"); done
+exec rsync "${args[@]}"
+EOF
+chmod +x "$CASE/overwriting-rsync"
+mkdir -p "$VOLUMES/target1/34/sub"
+while IFS='|' read -r name setting expected; do
+  if run_mirror "$setting" < /dev/null; then
+    echo "FAIL: append with $name must be refused"; exit 1
+  fi
+  assert_log "$expected" "$name"
+  assert_absent "$VOLUMES/target1/34/new.txt"
+  assert_target1_untouched "$name"
+done <<CASES
+relative path|APPEND_FROM=incoming|APPEND_FROM must be an absolute folder path
+target inside source|APPEND_FROM=$VOLUMES/target1|is inside the source folder
+source inside target|APPEND_FROM=$VOLUMES/target1/34/sub|is inside the target folder
+missing folder|APPEND_FROM=$CASE/nowhere|Source folder does not exist
+CASES
+if run_mirror APPEND_FROM="$INCOMING" RSYNC_BIN="$CASE/overwriting-rsync"; then
+  echo "FAIL: an rsync that ignores --ignore-existing must not append"; exit 1
+fi
+assert_log 'cannot append safely' "overwriting rsync"
+assert_target1_untouched "overwriting rsync"
+pass=$((pass + 1)); echo "ok $pass - append refuses unsafe folders and an rsync that would overwrite"
+
 # --- source selector -------------------------------------------------------
 SELECTOR="$SCRIPT_DIR/select_source_and_mirror.command"
 

@@ -134,7 +134,7 @@ and the tests:
 - `INFO: Scanning source for entries that are listed but cannot be opened...`
 - `WARNING: <n> source entr(y/ies) cannot be opened ...` (indented
   `WARNING:   <path>` lines are continuation, not warnings)
-- `--- Mirroring to <LABEL>: <path> ---`
+- `--- Mirroring to <LABEL>: <path> ---` (`--- Appending to ...` with `APPEND_FROM`)
 - `INFO: <LABEL> preflight scan; ...`
 - `INFO: <LABEL> plan: <n> file(s), <size> to copy; <d> deletion(s).`
 - `INFO: <LABEL> real transfer started at ...`
@@ -142,11 +142,15 @@ and the tests:
 - `PROGRESS: <LABEL> ...` (transfer summary)
 - `WARNING: <LABEL> rsync exited with status <s> on attempt <a> of <m>; retrying ...`
 - `SUCCESS: <LABEL> mirror completed ...` / `SUCCESS (with warnings): <LABEL>
-  mirror completed ...` / `ERROR: <LABEL> mirror ...` (target outcome)
+  mirror completed ...` / `ERROR: <LABEL> mirror ...` (target outcome; `append`
+  instead of `mirror` with `APPEND_FROM`)
 - `INFO: <LABEL> is not mounted; skipping: <path>`
 - `INFO: <LABEL> verification: file counts match.` / `INFO: <LABEL>
   verification: file counts match except <n> known unreadable source file(s).` /
-  `WARNING: <LABEL> verification: file counts differ ...`
+  `WARNING: <LABEL> verification: file counts differ ...`; with `APPEND_FROM`
+  `INFO: <LABEL> verification: all <n> source file(s) are on the target[ except
+  <k> known unreadable source file(s)].` / `WARNING: <LABEL> verification: <m> of
+  <n> source file(s) are not on the target, ...`
 - `INFO: Mirror version <n>: ...`
 - final line: `SUCCESS: All ...` / `SUCCESS (with warnings): All ...` /
   `WARNING: Mirror completed with warnings: ...` / `ERROR: All attempted
