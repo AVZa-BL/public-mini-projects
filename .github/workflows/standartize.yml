@@ -1,0 +1,49 @@
+name: Test video standardizer
+
+on:
+  push:
+    paths:
+      - "standartize/**"
+      - ".github/workflows/standartize.yml"
+  pull_request:
+    paths:
+      - "standartize/**"
+      - ".github/workflows/standartize.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  standardize-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install --yes ffmpeg shellcheck
+
+      - name: Check shell syntax
+        run: |
+          bash -n standartize/Standardize-720p30-macOS-v1.sh
+          bash -n standartize/tests/test_standardize.sh
+          bash -n standartize/app/build_app.sh
+
+      - name: Run ShellCheck
+        run: >-
+          shellcheck --shell=bash --exclude=SC2004
+          standartize/Standardize-720p30-macOS-v1.sh
+          standartize/tests/test_standardize.sh
+          standartize/app/build_app.sh
+
+      - name: App core tests (Swift, no UI)
+        run: |
+          swiftc -o "$RUNNER_TEMP/core-tests" standartize/app/Sources/Core/*.swift standartize/app/Tests/CoreTests/main.swift
+          "$RUNNER_TEMP/core-tests"
+
+      - name: App icon matches make_icon.py
+        run: python3 standartize/app/make_icon.py --check
+
+      - name: Run behavioral tests
+        run: ./standartize/tests/test_standardize.sh

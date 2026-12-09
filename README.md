@@ -7,6 +7,11 @@ Public, finished or MVP projects made by me and Claude.
 | Project | What it does | Status |
 |---|---|---|
 | [`meeting-transcriber/`](meeting-transcriber/) | Record a meeting or load any audio/video file → full transcript with the **language of every line** → translation into any language on request | In use; see [`VERSION`](meeting-transcriber/VERSION) |
+| [`mirror/`](mirror/) | One-way, exact mirroring of a folder to external drives (rsync, exFAT-aware), with a macOS app | Complete |
+| [`standartize/`](standartize/) | Batch-convert every video in a folder tree to MP4 / H.264 (default 1280×720 / 30 fps), check each result, then delete the original; includes the **Video Standardizer** macOS app | Complete |
+| [`vid-to-mp3/`](vid-to-mp3/) | Save the sound of every video in a folder (iPhone `.MOV`, `.mp4`, `.m4v`) as MP3 files, whole or only the time ranges you choose; never overwrites | Complete |
+
+Each project has its own README, tests and GitHub Actions workflow (`.github/workflows/`).
 
 ## meeting-transcriber
 
@@ -57,10 +62,11 @@ Line Tools); see the project README for the first-launch setup.
 
 ## How this repository is maintained
 
-`meeting-transcriber/` is **copied automatically from a private development repository**. Please do not edit it here: the next
-automatic copy overwrites it. Open an issue to suggest a change.
+Every project here is developed **in this repository**. Pull requests and issues are welcome. Each project has its own
+workflow; the ones with a macOS app publish its release from `main` (see the workflow for when).
 
 ## Licence and consent
 
-No licence is stated yet, so by default all rights are reserved. The speech and translation models the tool downloads have their
-own licences (see section 8 of the overview). **Recording other people requires their consent in many places.**
+MIT, see [LICENSE](LICENSE). Third-party components keep their own licences; meeting-transcriber lists its own in
+[meeting-transcriber/THIRD-PARTY.md](meeting-transcriber/THIRD-PARTY.md), and the speech and translation models it downloads
+have their own licences (see section 8 of its overview). **Recording other people requires their consent in many places.**

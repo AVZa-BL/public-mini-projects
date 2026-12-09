@@ -1,0 +1,138 @@
+import Foundation
+
+/// Everything the window shows about a run, rebuilt from the script's events.
+struct RunState {
+    enum Phase: Equatable { case starting, scanning, converting, finished }
+
+    enum Outcome: Equatable {
+        case completed            // every file converted
+        case nothingToDo          // every video already matches the standard
+        case completedWithFailures(Int)
+        case preview              // dry run
+        case stopped
+        case failed(String)       // the script could not start or run
+    }
+
+    struct Plan: Equatable {
+        var total = 0, convert = 0, skip = 0, broken = 0
+        var mediaSeconds = 0, bytes: Int64 = 0, estimateSeconds = 0
+    }
+
+    struct CurrentFile: Equatable {
+        var index = 0, count = 0
+        var path = "", info = ""
+        var durationSeconds = 0, bytes: Int64 = 0
+        var percent = 0.0, position = 0, speed = 0.0, eta = 0
+    }
+
+    struct ResultRow: Identifiable, Equatable {
+        let id: Int
+        let status: String
+        let path: String
+        let sourceBytes: Int64
+        let outputBytes: Int64
+        let elapsed: Int
+        let speed: Double
+        let originalDeleted: String
+        let reason: String
+        var ok: Bool { return status == "CONVERTED" }
+    }
+
+    var phase: Phase = .starting
+    var dryRun = false
+    var target = ""                 // "1280x720 · 30 fps"
+    var scanIndex = 0, scanTotal = 0, scanPath = ""
+    var plan: Plan? = nil
+    var brokenFiles: [String] = []
+    var current: CurrentFile? = nil
+    var overallPercent = 0.0
+    var overallETA = 0
+    var converted = 0, failed = 0
+    var bytesIn: Int64 = 0, bytesOut: Int64 = 0
+    var results: [ResultRow] = []
+    var elapsed = 0
+    var logPath = "", csvPath = "", errorLogPath = ""
+    var doneKind: String? = nil
+    var outcome: Outcome? = nil
+    var textLines: [String] = []
+
+    static let maxResults = 1000
+    static let maxText = 600
+
+    mutating func apply(_ event: StdEvent) {
+        switch event {
+        case let .start(_, width, height, fps, _, dry, _, _, _):
+            dryRun = dry
+            target = "\(width)×\(height) · \(fps) fps"
+            phase = .scanning
+        case let .scan(index, total, path):
+            phase = .scanning
+            scanIndex = index; scanTotal = total; scanPath = path
+        case let .plan(total, convert, skip, broken, media, bytes, estimate):
+            plan = Plan(total: total, convert: convert, skip: skip, broken: broken,
+                        mediaSeconds: media, bytes: bytes, estimateSeconds: estimate)
+            overallETA = estimate
+            if !dryRun && convert > 0 { phase = .converting }
+        case let .broken(path):
+            brokenFiles.append(path)
+        case let .file(index, count, duration, bytes, info, path):
+            phase = .converting
+            current = CurrentFile(index: index, count: count, path: path, info: info,
+                                  durationSeconds: duration, bytes: bytes)
+        case let .progress(percent, position, _, speed, overall, overallEta, fileEta):
+            if current == nil { current = CurrentFile() }
+            current?.percent = percent
+            current?.position = position
+            current?.speed = speed
+            current?.eta = fileEta
+            overallPercent = overall
+            overallETA = overallEta
+        case let .result(index, status, srcBytes, outBytes, el, speed, deleted, path, reason):
+            if status == "CONVERTED" {
+                converted += 1; bytesIn += srcBytes; bytesOut += outBytes
+            } else {
+                failed += 1
+            }
+            results.insert(ResultRow(id: index, status: status, path: path, sourceBytes: srcBytes,
+                                     outputBytes: outBytes, elapsed: el, speed: speed,
+                                     originalDeleted: deleted, reason: reason), at: 0)
+            if results.count > RunState.maxResults { results.removeLast(results.count - RunState.maxResults) }
+            if let count = current?.count, count > 0, let plan = plan, plan.mediaSeconds == 0 {
+                overallPercent = Double(converted + failed) / Double(count) * 100
+            }
+        case let .summary(ok, fail, _, _, inBytes, outBytes, el, log, csv, errLog):
+            converted = ok; failed = fail; bytesIn = inBytes; bytesOut = outBytes
+            elapsed = el; logPath = log; csvPath = csv; errorLogPath = errLog
+        case let .done(kind, log, csv):
+            doneKind = kind
+            if !log.isEmpty { logPath = log }
+            if !csv.isEmpty { csvPath = csv }
+        case let .text(line):
+            if line.trimmingCharacters(in: .whitespaces).isEmpty { return }
+            textLines.append(line)
+            if textLines.count > RunState.maxText { textLines.removeFirst(textLines.count - RunState.maxText) }
+        }
+    }
+
+    /// Called once the script process has exited.
+    mutating func finish(exitStatus: Int32, stopRequested: Bool) {
+        phase = .finished
+        current = nil
+        if stopRequested || doneKind == "stopped" || exitStatus == 130 || exitStatus == 143 {
+            outcome = .stopped
+        } else if doneKind == "dryrun" {
+            outcome = .preview
+        } else if doneKind == "nothing" || doneKind == "empty" {
+            outcome = .nothingToDo
+            overallPercent = 100
+        } else if doneKind == "complete" {
+            outcome = failed > 0 ? .completedWithFailures(failed) : .completed
+            if failed == 0 { overallPercent = 100 }
+        } else {
+            let last = textLines.last ?? "no output"
+            outcome = .failed(exitStatus == 0 ? last : "\(last) (exit status \(exitStatus))")
+        }
+    }
+
+    var isRunning: Bool { return phase != .finished }
+}

@@ -1,0 +1,127 @@
+name: Meeting Transcriber iPhone
+
+# The iPhone app (meeting-transcriber/ios). First on Linux, which is cheap: the MTCoreKit tests, the app's
+# Foundation-only core with its tests, and a syntax check of every app source. Then, on a macOS runner with Xcode 27.2,
+# the project is generated with XcodeGen 2.49.0, the app is built and its tests and MTCoreKit's run on an iOS 27.2
+# simulator, and the app is built for a device without signing. The paths below limit the runs
+# to changes that matter. Nothing here proves anything on a phone (the microphone, the Neural Engine's speed,
+# background work, signing): ios/README.md has those tests.
+
+on:
+  push:
+    paths:
+      - "meeting-transcriber/ios/**"
+      - "meeting-transcriber/shared/**"
+      - "meeting-transcriber/VERSION"
+      - ".github/workflows/meeting-transcriber-ios.yml"
+  pull_request:
+    paths:
+      - "meeting-transcriber/ios/**"
+      - "meeting-transcriber/shared/**"
+      - "meeting-transcriber/VERSION"
+      - ".github/workflows/meeting-transcriber-ios.yml"
+  workflow_dispatch:
+    inputs:
+      model_smoke:
+        description: "Also download the tiny model (77 MB) and transcribe the speed-check clip on the simulator"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: meeting-transcriber-ios-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  core-linux:
+    name: MTCoreKit and the app core on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: swift:6.0
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: MTCoreKit tests
+        run: swift test --package-path meeting-transcriber/ios/MTCoreKit -Xswiftc -warnings-as-errors
+
+      - name: The app's Foundation-only core and its tests
+        run: meeting-transcriber/ios/tools/core_tests.sh "$RUNNER_TEMP/app-core"
+
+      - name: Parse every app source
+        # SwiftUI, AVFoundation and WhisperKit exist only with Xcode (the next job compiles them); this catches syntax
+        # errors early.
+        run: |
+          find meeting-transcriber/ios/App -name '*.swift' -print0 | xargs -0 -n 1 swiftc -parse
+
+  app-simulator:
+    name: Build and test on an iOS simulator (macOS)
+    needs: core-linux
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Choose Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+
+      - name: XcodeGen 2.49.0 (the release zip, checked by its SHA-256)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          echo "ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          version=$("$RUNNER_TEMP/xcodegen/bin/xcodegen" --version)
+          echo "$version"
+          case "$version" in *2.49.0*) ;; *) echo "::error::expected XcodeGen 2.49.0"; exit 1 ;; esac
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Generate the project
+        working-directory: meeting-transcriber/ios
+        run: |
+          printf 'MT_BUNDLE_PREFIX = org.example.ci\nDEVELOPMENT_TEAM =\n' > Local.xcconfig
+          xcodegen generate
+          cat Version.xcconfig
+
+      - name: Build and test on the simulator (unsigned)
+        working-directory: meeting-transcriber/ios
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+          # xcodebuild passes TEST_RUNNER_<name> to the tests as <name>: WhisperSmokeTests runs only with 1.
+          TEST_RUNNER_MT_MODEL_SMOKE: ${{ inputs.model_smoke && '1' || '0' }}
+        run: |
+          set -o pipefail
+          xcodebuild test -project MeetingTranscriber.xcodeproj -scheme MeetingTranscriber \
+            -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' \
+            -resultBundlePath "$RUNNER_TEMP/MeetingTranscriber.xcresult" \
+            MARKETING_VERSION="$(tr -d '[:space:]' < ../VERSION)" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee xcodebuild.log
+
+      - name: Build for an iPhone (Release, unsigned)
+        # Compiles what only a device build compiles (code behind targetEnvironment(simulator)); nothing is signed or
+        # installed.
+        working-directory: meeting-transcriber/ios
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          xcodebuild build -project MeetingTranscriber.xcodeproj -scheme MeetingTranscriber -configuration Release \
+            -destination 'generic/platform=iOS' \
+            MARKETING_VERSION="$(tr -d '[:space:]' < ../VERSION)" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee xcodebuild-device.log
+
+      - name: Keep the logs and test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meeting-transcriber-ios-${{ github.run_number }}
+          path: |
+            meeting-transcriber/ios/xcodebuild.log
+            meeting-transcriber/ios/xcodebuild-device.log
+            ${{ runner.temp }}/MeetingTranscriber.xcresult
+          if-no-files-found: ignore
+          retention-days: 14

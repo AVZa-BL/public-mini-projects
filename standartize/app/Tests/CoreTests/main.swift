@@ -1,0 +1,97 @@
+// Core tests: event parsing, run state and settings → script arguments.
+// Plain Foundation, so they run on Linux (CI) and macOS:
+//   swiftc -o /tmp/core-tests standartize/app/Sources/Core/*.swift standartize/app/Tests/CoreTests/main.swift && /tmp/core-tests
+import Foundation
+
+var failures = 0
+var passes = 0
+func expect(_ condition: @autoclosure () -> Bool, _ name: String) {
+    if condition() { passes += 1 } else { failures += 1; print("FAIL: \(name)") }
+}
+
+// MARK: parser
+let t = "\t"
+expect(EventParser.parse("@@SCAN\(t)3\(t)10\(t)a/b c.mp4") == .scan(index: 3, total: 10, path: "a/b c.mp4"), "SCAN")
+expect(EventParser.parse("@@PLAN\(t)10\(t)7\(t)2\(t)1\(t)3600\(t)123456789\(t)400")
+       == .plan(total: 10, convert: 7, skip: 2, broken: 1, mediaSeconds: 3600, bytes: 123456789, estimateSeconds: 400), "PLAN")
+expect(EventParser.parse("@@PROG\(t)48.20\(t)709\(t)1471\(t)9.00\(t)1.800\(t)338000\(t)84")
+       == .progress(percent: 48.2, position: 709, duration: 1471, speed: 9.0, overallPercent: 1.8, overallETA: 338000, fileETA: 84), "PROG")
+expect(EventParser.parse("@@RESULT\(t)2\(t)FAILED_VALIDATION\(t)500\(t)0\(t)3\(t)1.5\(t)no\(t)x.mp4\(t)duration mismatch")
+       == .result(index: 2, status: "FAILED_VALIDATION", sourceBytes: 500, outputBytes: 0, elapsed: 3, speed: 1.5,
+                  originalDeleted: "no", path: "x.mp4", reason: "duration mismatch"), "RESULT with reason")
+expect(EventParser.parse("@@RESULT\(t)1\(t)CONVERTED\(t)500\(t)600\(t)3\(t)1.5\(t)yes\(t)x.mp4\(t)")
+       == .result(index: 1, status: "CONVERTED", sourceBytes: 500, outputBytes: 600, elapsed: 3, speed: 1.5,
+                  originalDeleted: "yes", path: "x.mp4", reason: ""), "RESULT empty reason")
+expect(EventParser.parse("@@DONE\(t)dryrun\(t)/l/a.log\(t)/l/a.csv") == .done(kind: "dryrun", log: "/l/a.log", csv: "/l/a.csv"), "DONE")
+expect(EventParser.parse("\u{1B}[33mUnreadable files\u{1B}[0m") == .text("Unreadable files"), "ANSI stripped")
+expect(EventParser.parse("  Plan line\r") == .text("  Plan line"), "CR stripped")
+expect(EventParser.parse("@@UNKNOWN\(t)x") == .text("@@UNKNOWN\tx"), "unknown event is text")
+expect(EventParser.parse("@@PROG\(t)bad") == .progress(percent: 0, position: 0, duration: 0, speed: 0,
+                                                        overallPercent: 0, overallETA: 0, fileETA: 0), "malformed numbers → 0")
+
+// MARK: run state
+var s = RunState()
+s.apply(EventParser.parse("@@START\(t)v1.3\(t)1920\(t)1080\(t)60\(t)vt\(t)0\(t)0\(t)/l\(t)/v"))
+expect(s.phase == .scanning && s.target == "1920×1080 · 60 fps", "START → scanning")
+s.apply(.plan(total: 3, convert: 2, skip: 1, broken: 0, mediaSeconds: 100, bytes: 1000, estimateSeconds: 11))
+expect(s.phase == .converting && s.plan?.convert == 2, "PLAN → converting")
+s.apply(.file(index: 1, count: 2, durationSeconds: 50, bytes: 400, info: "h264/aac,1280x720,30.000", path: "a.mov"))
+s.apply(.progress(percent: 50, position: 25, duration: 50, speed: 5, overallPercent: 25, overallETA: 15, fileETA: 5))
+expect(s.current?.percent == 50 && s.overallPercent == 25 && s.overallETA == 15, "PROG updates file and overall")
+s.apply(.result(index: 1, status: "CONVERTED", sourceBytes: 400, outputBytes: 500, elapsed: 10, speed: 5,
+                originalDeleted: "yes", path: "a.mp4", reason: ""))
+s.apply(.result(index: 2, status: "FAILED_ENCODE", sourceBytes: 600, outputBytes: 0, elapsed: 1, speed: 0,
+                originalDeleted: "no", path: "b.mkv", reason: "boom"))
+expect(s.converted == 1 && s.failed == 1 && s.bytesIn == 400 && s.results.first?.path == "b.mkv", "RESULT counters, newest first")
+s.apply(.done(kind: "complete", log: "/l/x.log", csv: "/l/x.csv"))
+s.finish(exitStatus: 1, stopRequested: false)
+expect(s.outcome == .completedWithFailures(1) && s.phase == .finished && s.csvPath == "/l/x.csv", "complete with failures")
+
+var stopped = RunState()
+stopped.apply(.text("something"))
+stopped.finish(exitStatus: 130, stopRequested: true)
+expect(stopped.outcome == .stopped, "stop → stopped")
+
+var preview = RunState()
+preview.dryRun = true
+preview.apply(.plan(total: 1, convert: 1, skip: 0, broken: 0, mediaSeconds: 5, bytes: 5, estimateSeconds: 1))
+expect(preview.phase != .converting, "dry run never enters converting")
+preview.apply(.done(kind: "dryrun", log: "", csv: "/c"))
+preview.finish(exitStatus: 0, stopRequested: false)
+expect(preview.outcome == .preview, "dry run → preview")
+
+var broken = RunState()
+broken.apply(.text("Invalid setting: fps 29.97 (whole number 1-120)"))
+broken.finish(exitStatus: 2, stopRequested: false)
+expect(broken.outcome == .failed("Invalid setting: fps 29.97 (whole number 1-120) (exit status 2)"), "startup error surfaces last line")
+
+var nothing = RunState()
+nothing.apply(.done(kind: "nothing", log: "/l", csv: "/c"))
+nothing.finish(exitStatus: 0, stopRequested: false)
+expect(nothing.outcome == .nothingToDo, "nothing to convert → nothingToDo")
+
+// MARK: settings
+var j = JobSettings()
+j.source = "/Volumes/SSD/videos"; j.logDir = "/logs"
+j.resolution = .p1080; j.fps = 60; j.resetBitrates()
+expect(j.minBitrateK == 3750 && j.maxBitrateK == 12000, "1080p60 bitrate range = 1.5 × 1080p30")
+j.originals = .keep
+let args = j.arguments(scriptPath: "/app/s.sh", dryRun: true)
+expect(args == ["/app/s.sh", "--yes", "--encoder", "vt", "--dry-run", "--keep-originals", "/Volumes/SSD/videos", "/logs"], "arguments")
+let env = j.environment()
+expect(env["STD_WIDTH"] == "1920" && env["STD_HEIGHT"] == "1080" && env["STD_FPS"] == "60" && env["STD_EVENTS"] == "1"
+       && env["STD_AUDIO_BITRATE"] == "160k", "environment")
+expect(j.tag == "1080p60", "tag")
+expect(j.validationProblems(fileExists: { _ in true }).isEmpty, "valid settings")
+var bad = JobSettings()
+expect(bad.validationProblems(fileExists: { _ in false }).count == 2, "missing source and logs")
+bad.source = "/"; bad.logDir = "/l"
+expect(bad.validationProblems(fileExists: { _ in true }).count == 1, "refuses whole disk")
+expect(Resolution.p480.width == 854 && Resolution.p2160.height == 2160, "resolution sizes")
+
+// MARK: format
+expect(Format.duration(65) == "01:05" && Format.duration(3725) == "1:02:05" && Format.duration(90061) == "1d 01:01:01", "duration")
+expect(Format.bytes(512) == "512 B" && Format.bytes(1536) == "1.5 KB", "bytes")
+
+print("Core tests: \(passes) passed, \(failures) failed")
+exit(failures == 0 ? 0 : 1)

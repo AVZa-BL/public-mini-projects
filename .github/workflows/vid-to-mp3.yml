@@ -1,0 +1,39 @@
+name: Test vid-to-mp3
+
+on:
+  push:
+    paths:
+      - "vid-to-mp3/**"
+      - ".github/workflows/vid-to-mp3.yml"
+  pull_request:
+    paths:
+      - "vid-to-mp3/**"
+      - ".github/workflows/vid-to-mp3.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  vid-to-mp3-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install --yes ffmpeg shellcheck
+
+      - name: Check shell syntax
+        run: |
+          bash -n vid-to-mp3/vid-to-mp3.sh
+          bash -n vid-to-mp3/tests/test_vid_to_mp3.sh
+
+      - name: Run ShellCheck
+        run: >-
+          shellcheck --shell=bash
+          vid-to-mp3/vid-to-mp3.sh
+          vid-to-mp3/tests/test_vid_to_mp3.sh
+
+      - name: Run behavioral tests
+        run: ./vid-to-mp3/tests/test_vid_to_mp3.sh
