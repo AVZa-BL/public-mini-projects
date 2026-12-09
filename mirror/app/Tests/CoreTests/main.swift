@@ -148,6 +148,41 @@ check(AppInfo.versionString(info: ["CFBundleShortVersionString": "1.2.0", "CFBun
 check(AppInfo.versionString(info: ["CFBundleShortVersionString": "1.2.0", "CFBundleVersion": "1.2.0"]) == "1.2.0", "version string without build")
 check(AppInfo.versionString(info: nil) == "0.0.0", "version string without info")
 
+// Plan review: a preview run (DRYRUN=1) shown before the real mirror.
+func review(_ lines: [String], labels: [String] = ["TARGET1", "TARGET2"], exit status: Int32 = 0, stopped: Bool = false) -> PlanReview {
+    var model = ProgressModel(targetLabels: labels)
+    for line in lines { model.apply(parser.parse(line)) }
+    model.complete(exitStatus: status, stopped: stopped)
+    return PlanReview(model: model)
+}
+// Captured from the script (GNU rsync 3.2.7): TARGET1 over the limit, TARGET2 fine.
+let refusedAndFine = review([
+    "--- Mirroring to TARGET1: /Volumes/target1/34 ---",
+    "INFO: TARGET1 scan found 2 target deletion(s) of real files.",
+    "INFO: TARGET1 plan: 0 file(s), 0 KB to copy; 2 deletion(s).",
+    "ERROR: TARGET1 would delete 2 item(s), more than MAX_DELETE=1.",
+    "ERROR: TARGET1 mirror refused by the deletion limit; the target was not changed.",
+    "--- Mirroring to TARGET2: /Volumes/target2/34 ---",
+    "INFO: TARGET2 plan: 2 file(s), 1 KB to copy; 0 deletion(s).",
+    "SUCCESS: TARGET2 mirror completed on attempt 1 of 3.",
+    "WARNING: Mirror completed with warnings: 1 succeeded (0 with skipped files), 1 failed.",
+])
+check(refusedAndFine.items.map { $0.willMirror } == [false, true], "refused target will not be mirrored, the other will")
+check(refusedAndFine.line(for: refusedAndFine.items[0]).hasPrefix("refused: more deletions than the deletion limit"), "refusal explained")
+check(refusedAndFine.line(for: refusedAndFine.items[1]) == "2 file(s), 1 KB to copy, 0 deletion(s)", "plan line")
+check(refusedAndFine.canProceed && refusedAndFine.totalDeletions == 0, "can proceed; refused target's deletions not counted")
+let oneTarget = review([
+    "WARNING: 1 source entr(y/ies) cannot be opened by macOS and will be SKIPPED by rsync:",
+    "INFO: TARGET1 plan: 0 file(s), 0 KB to copy; 0 deletion(s).",
+    "SUCCESS (with warnings): TARGET1 mirror completed on attempt 1 of 3; rsync status 23 means some source files could not be read and were skipped (see WARNING lines above).",
+    "INFO: TARGET2 is not mounted; skipping: /Volumes/(none)",
+])
+check(oneTarget.items[1].problem == "not mounted; it will be skipped" && oneTarget.unreadableSourceCount == 1, "unmounted target and unreadable count")
+check(oneTarget.nothingToChange && oneTarget.canProceed, "identical target: nothing to change, still confirmable")
+let noSource = review(["ERROR: Source folder not found: /Volumes/x/34"], exit: 1)
+check(!noSource.canProceed && noSource.failure == "Source folder not found: /Volumes/x/34", "preview failure blocks the mirror")
+check(!review(["INFO: TARGET1 preflight scan; no target changes will be made."], stopped: true).canProceed, "stopped preview cannot proceed")
+
 if failures == 0 {
     print("All core checks passed.")
     exit(0)

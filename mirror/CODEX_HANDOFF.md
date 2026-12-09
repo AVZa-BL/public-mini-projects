@@ -236,6 +236,11 @@ shellcheck --shell=bash mirror_external_drives.command \
 
 ## Current safety invariants
 
+- The app's Start Mirror runs the script twice: first with `DRYRUN=1`
+  (`PlanReview` is built from that run's `plan:`, refusal and not-mounted
+  lines), then, after one confirmation, the real run. The script itself is
+  unchanged by this and still gates its own transfer with a preflight scan.
+
 - `mirror_external_drives.command` is the only implementation. Do not add
   copies of it elsewhere in the repository; if another entrypoint is ever
   needed, make it a thin `exec` launcher.
