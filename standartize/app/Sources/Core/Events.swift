@@ -8,7 +8,7 @@ enum StdEvent: Equatable {
                dryRun: Bool, keepOriginals: Bool, logDir: String, source: String)
     case scan(index: Int, total: Int, path: String)
     case plan(total: Int, convert: Int, skip: Int, broken: Int,
-              mediaSeconds: Int, bytes: Int64, estimateSeconds: Int)
+              mediaSeconds: Int, bytes: Int64, estimateSeconds: Int, predictedBytes: Int64)
     case broken(path: String)
     case file(index: Int, count: Int, durationSeconds: Int, bytes: Int64, info: String, path: String)
     case progress(percent: Double, position: Int, duration: Int, speed: Double,
@@ -40,7 +40,7 @@ enum EventParser {
             return .scan(index: n(1), total: n(2), path: s(3))
         case "PLAN":
             return .plan(total: n(1), convert: n(2), skip: n(3), broken: n(4),
-                         mediaSeconds: n(5), bytes: big(6), estimateSeconds: n(7))
+                         mediaSeconds: n(5), bytes: big(6), estimateSeconds: n(7), predictedBytes: big(8))
         case "BROKEN":
             return .broken(path: s(1))
         case "FILE":

@@ -37,6 +37,8 @@
 #  variables, which is how the "Video Standardizer" app passes its settings:
 #    STD_WIDTH STD_HEIGHT STD_FPS STD_AUDIO_BITRATE STD_VBR_FACTOR_PCT
 #    STD_VBR_MIN_K STD_VBR_MAX_K STD_X264_CRF
+#  STD_NO_GROW=1 never sets a video bitrate above the source's (the cap comes
+#    after the minimum, so a low-bitrate source is not inflated to it).
 #  STD_EVENTS=1 adds machine-readable "@@" progress lines (see README).
 # =============================================================================
 
@@ -55,6 +57,7 @@ VBR_FACTOR_PCT="${STD_VBR_FACTOR_PCT:-125}"
 VBR_MIN_K="${STD_VBR_MIN_K:-1500}"
 VBR_MAX_K="${STD_VBR_MAX_K:-5000}"
 X264_CRF="${STD_X264_CRF:-20}"   # used only with --encoder x264
+NO_GROW="${STD_NO_GROW:-0}"      # 1 = video bitrate never above the source's
 FREE_SPACE_RESERVE_MB=10240    # never fill the drive beyond this reserve
 # Temp tag of v1.1 (1080p). Its leftovers are cleaned up and never treated as
 # videos to convert.
@@ -72,7 +75,7 @@ while [ $# -gt 0 ]; do
     --size)            shift; TARGET_W="${1%%x*}"; TARGET_H="${1##*x}" ;;
     --fps)             shift; TARGET_FPS="$1" ;;
     --only-list)       shift; ONLY_LIST="$1"; [ -n "$ONLY_LIST" ] || { echo "--only-list needs a file"; exit 2; } ;;
-    -h|--help)         sed -n '2,36p' "$0"; exit 0 ;;
+    -h|--help)         sed -n '2,42p' "$0"; exit 0 ;;
     -*)                echo "Unknown option: $1"; exit 2 ;;
     *)                 POSITIONAL+=("$1") ;;
   esac
@@ -109,6 +112,8 @@ fi
 if ! { is_int "$X264_CRF" && [ "$X264_CRF" -le 51 ]; }; then
   bad_param "x264 CRF $X264_CRF (0-51)"
 fi
+case "$NO_GROW" in 0|1) ;; *) bad_param "STD_NO_GROW=$NO_GROW (0 or 1)" ;; esac
+AUDIO_K="${AUDIO_BITRATE%k}"
 STD_TAG="${TARGET_H}p${TARGET_FPS}"   # e.g. "720p30": suffix of --keep-originals outputs
 TMP_TAG="__std${TARGET_H}tmp__"
 
@@ -237,7 +242,7 @@ echo
 echo "${C_BOLD}Video standardizer $SCRIPT_VERSION  ->  MP4 / H.264 / ${TARGET_W}x${TARGET_H} / ${TARGET_FPS} fps / AAC${C_0}"
 say  "Source : $SRC_ROOT"
 say  "Logs   : $LOG_DIR"
-say  "Mode   : encoder=$ENCODER  dry_run=$DRY_RUN  keep_originals=$KEEP_ORIGINALS"
+say  "Mode   : encoder=$ENCODER  dry_run=$DRY_RUN  keep_originals=$KEEP_ORIGINALS  no_grow=$NO_GROW"
 say  "Target : ${TARGET_W}x${TARGET_H} ${TARGET_FPS} fps, audio $AUDIO_BITRATE, video $( [ "$ENCODER" = vt ] && echo "${VBR_MIN_K}-${VBR_MAX_K} kb/s (${VBR_FACTOR_PCT}% of source)" || echo "CRF $X264_CRF")"
 emit START "$SCRIPT_VERSION" "$TARGET_W" "$TARGET_H" "$TARGET_FPS" "$ENCODER" "$DRY_RUN" "$KEEP_ORIGINALS" "$LOG_DIR" "$SRC_ROOT"
 echo
@@ -275,8 +280,8 @@ if [ "$TOTAL" -eq 0 ]; then
 fi
 
 # ---- scan (probe every file once) ----------------------------------------------------
-ACTION=(); DUR=(); INFO=(); VBK=(); HASAUD=(); DURF=()
-N_CONVERT=0; N_SKIP=0; N_BROKEN=0; CONVERT_MEDIA_S=0; CONVERT_BYTES=0
+ACTION=(); DUR=(); INFO=(); VBK=(); HASAUD=(); DURF=(); PRED=(); CAPK=()
+N_CONVERT=0; N_SKIP=0; N_BROKEN=0; CONVERT_MEDIA_S=0; CONVERT_BYTES=0; PRED_BYTES=0
 i=0
 for f in "${FILES[@]}"; do
   i=$((i+1))
@@ -284,7 +289,7 @@ for f in "${FILES[@]}"; do
   emit SCAN "$i" "$TOTAL" "$(relp "$f")"
   ext="${f##*.}"
   if ! probe_file "$f"; then
-    ACTION[$i]="BROKEN"; DUR[$i]=0; DURF[$i]=0; INFO[$i]="unreadable (no decodable video stream)"; N_BROKEN=$((N_BROKEN+1)); continue
+    ACTION[$i]="BROKEN"; DUR[$i]=0; DURF[$i]=0; PRED[$i]=0; INFO[$i]="unreadable (no decodable video stream)"; N_BROKEN=$((N_BROKEN+1)); continue
   fi
   d=$(awk -v d="$P_DUR" 'BEGIN{printf "%d", d+0.5}')
   DUR[$i]=$d; DURF[$i]="$P_DUR"
@@ -293,11 +298,20 @@ for f in "${FILES[@]}"; do
   # video bitrate for the encoder (kb/s)
   vk=$(( ${P_VBR:-0} / 1000 ))
   [ "$vk" -le 0 ] && vk=$(( ${P_FBR:-0} / 1000 - 160 ))
+  srck=$vk                                   # source video kb/s (<= 0: unknown)
   [ "$vk" -le 0 ] && vk=4000
   vk=$(( vk * VBR_FACTOR_PCT / 100 ))
   [ "$vk" -lt "$VBR_MIN_K" ] && vk=$VBR_MIN_K
   [ "$vk" -gt "$VBR_MAX_K" ] && vk=$VBR_MAX_K
+  # "never bigger": cap at the source's bitrate AFTER the minimum (floor 100 kb/s)
+  CAPK[$i]=0
+  if [ "$NO_GROW" = 1 ] && [ "$srck" -gt 0 ] && [ "$vk" -gt "$srck" ]; then
+    vk=$srck; [ "$vk" -lt 100 ] && vk=100; CAPK[$i]=1
+  fi
   VBK[$i]=$vk
+  # predicted output size: duration x (video + audio) bitrate; rough for x264 (CRF)
+  ak=0; [ "${HASAUD[$i]}" = 1 ] && ak=$AUDIO_K
+  PRED[$i]=$(awk -v d="$P_DUR" -v v="$vk" -v a="$ak" 'BEGIN{printf "%d", d*(v+a)*1000/8}')
   base="${f%.*}"
   if is_compliant "$ext"; then
     ACTION[$i]="SKIP"; N_SKIP=$((N_SKIP+1))
@@ -305,7 +319,7 @@ for f in "${FILES[@]}"; do
     ACTION[$i]="SKIP"; N_SKIP=$((N_SKIP+1)); INFO[$i]="${INFO[$i]} (standardized copy exists)"
   else
     ACTION[$i]="CONVERT"; N_CONVERT=$((N_CONVERT+1))
-    CONVERT_MEDIA_S=$((CONVERT_MEDIA_S + d)); CONVERT_BYTES=$((CONVERT_BYTES + $(fsize "$f")))
+    CONVERT_MEDIA_S=$((CONVERT_MEDIA_S + d)); CONVERT_BYTES=$((CONVERT_BYTES + $(fsize "$f"))); PRED_BYTES=$((PRED_BYTES + PRED[$i]))
   fi
 done
 [ -t 1 ] && printf '\r\033[K'
@@ -319,9 +333,12 @@ say "  To convert             : $N_CONVERT  ($(fmt_hms $CONVERT_MEDIA_S) of vide
 say "  Already compliant/skip : $N_SKIP"
 say "  Unreadable (kept as-is): $N_BROKEN"
 say "  Rough time estimate    : $(fmt_hms $EST_S)  (assumes ~${EST_SPEED}x real time; refined live)"
+NET=$((PRED_BYTES - CONVERT_BYTES))
+if [ "$NET" -ge 0 ]; then NET_TXT="$(human $NET) more"; else NET_TXT="$(human $((-NET))) less"; fi
+say "  Predicted new size     : $(human $CONVERT_BYTES) -> ~$(human $PRED_BYTES)  ($NET_TXT$( [ "$ENCODER" = x264 ] && echo "; rough: x264 sizes vary with the picture"))"
 if [ $KEEP_ORIGINALS -eq 1 ]; then say "  Originals              : KEPT (outputs named *_${STD_TAG}.mp4)"
 else say "  Originals              : ${C_Y}DELETED after each output passes validation${C_0}"; fi
-emit PLAN "$TOTAL" "$N_CONVERT" "$N_SKIP" "$N_BROKEN" "$CONVERT_MEDIA_S" "$CONVERT_BYTES" "$EST_S"
+emit PLAN "$TOTAL" "$N_CONVERT" "$N_SKIP" "$N_BROKEN" "$CONVERT_MEDIA_S" "$CONVERT_BYTES" "$EST_S" "$PRED_BYTES"
 if [ $N_BROKEN -gt 0 ]; then
   echo "  ${C_Y}Unreadable files (will not be touched):${C_0}"
   for ((k=1;k<=TOTAL;k++)); do [ "${ACTION[$k]}" = "BROKEN" ] && say "    - $(relp "${FILES[$((k-1))]}")" && emit BROKEN "$(relp "${FILES[$((k-1))]}")"; done
@@ -335,7 +352,8 @@ echo
 if [ $DRY_RUN -eq 1 ]; then
   for ((k=1;k<=TOTAL;k++)); do
     f="${FILES[$((k-1))]}"
-    csv_row "DRYRUN_${ACTION[$k]}" "$f" "" "${INFO[$k]%%,*}" "$(echo "${INFO[$k]}" | cut -d, -f2)" "$(echo "${INFO[$k]}" | cut -d, -f3)" "${DUR[$k]}" "$(fsize "$f")" "" "" "" "no" ""
+    pred=""; [ "${ACTION[$k]}" = CONVERT ] && pred="${PRED[$k]}"   # out_bytes = predicted size
+    csv_row "DRYRUN_${ACTION[$k]}" "$f" "" "${INFO[$k]%%,*}" "$(echo "${INFO[$k]}" | cut -d, -f2)" "$(echo "${INFO[$k]}" | cut -d, -f3)" "${DUR[$k]}" "$(fsize "$f")" "$pred" "" "" "no" "$( [ "${CAPK[$k]:-0}" = 1 ] && echo "bitrate capped at source")"
   done
   say "Dry run finished - nothing was changed. Plan saved to: $CSV"
   emit DONE dryrun "$LOG" "$CSV"
@@ -464,7 +482,8 @@ for ((k=1;k<=TOTAL;k++)); do
   if [ "$ENCODER" = "vt" ]; then
     VOPTS=(-c:v h264_videotoolbox -allow_sw 1 -profile:v high -b:v "${vk}k" -maxrate "$((vk*3/2))k" -bufsize "$((vk*2))k")
   else
-    VOPTS=(-c:v libx264 -preset medium -crf "$X264_CRF" -profile:v high -level:v 4.1 -maxrate "$((VBR_MAX_K*3/2))k" -bufsize "$((VBR_MAX_K*2))k")
+    x264max=$((VBR_MAX_K*3/2)); [ "${CAPK[$k]:-0}" = 1 ] && x264max=$vk   # STD_NO_GROW: cap at the source rate
+    VOPTS=(-c:v libx264 -preset medium -crf "$X264_CRF" -profile:v high -level:v 4.1 -maxrate "${x264max}k" -bufsize "$((x264max*2))k")
   fi
 
   CUR_TMP="$tmp"; : > "$FFERR"; echo 1 > "$RCFILE"

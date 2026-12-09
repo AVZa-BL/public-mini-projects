@@ -216,7 +216,7 @@ check "a 1080p60 file is not 480p24-compliant" [ "$(props "$V6/clip_1080p60.mp4"
 echo "== 9. invalid settings are refused before anything changes"
 V7="$WORK/v7"; mkdir -p "$V7"; cp "$WORK/full.mp4" "$V7/clip.mp4"
 BEFORE="$(snapshot "$V7")"
-for bad_env in "STD_WIDTH=1281" "STD_FPS=29.97" "STD_FPS=0" "STD_AUDIO_BITRATE=loud" "STD_VBR_MIN_K=9000" "STD_X264_CRF=99"; do
+for bad_env in "STD_WIDTH=1281" "STD_FPS=29.97" "STD_FPS=0" "STD_AUDIO_BITRATE=loud" "STD_VBR_MIN_K=9000" "STD_X264_CRF=99" "STD_NO_GROW=yes"; do
   env "$bad_env" "$SCRIPT" --yes "$V7" "$LOGS" >"$WORK/out.txt" 2>&1; r=$?
   check "refuses $bad_env (exit 2)"           [ "$r" = 2 ]
 done
@@ -239,6 +239,25 @@ STD_EVENTS=1 run --yes "$V7" "$LOGS"
 check "DONE nothing on re-run"                grep -q $'^@@DONE\tnothing' "$WORK/out.txt"
 run --yes "$V7" "$LOGS"
 check "no @@ lines without STD_EVENTS"        not_grep "^@@" "$WORK/out.txt"
+
+# ---------------------------------------------------------------------------
+echo "== 11. size forecast and STD_NO_GROW (dry runs: CI has no hardware encoder)"
+V8="$WORK/v8"; mkdir -p "$V8"
+ffmpeg -v error -y -f lavfi -i "testsrc2=s=1920x1080:r=30" -f lavfi -i "sine=f=440" -t 6 \
+  -c:v libx264 -b:v 500k -pix_fmt yuv420p -c:a aac "$V8/low.mp4"       # below the 1500 kb/s minimum
+between() { [ "${1:-0}" -gt "$2" ] && [ "${1:-0}" -lt "$3" ]; }
+plan_pred() { grep $'^@@PLAN' "$WORK/out.txt" | cut -f9; }
+STD_EVENTS=1 run --dry-run "$V8" "$LOGS"
+P_FREE=$(plan_pred)
+check "plan prints the predicted size"        grep -q "Predicted new size" "$WORK/out.txt"
+# 6 s x (1500 + 160) kb/s / 8 = 1 245 000 bytes
+check "PLAN predicts min-bitrate size"        between "$P_FREE" 1150000 1350000
+check "dry-run CSV out_bytes = prediction"    grep -q ",$P_FREE,,,no," "$(newest "$LOGS" '*.csv')"
+STD_NO_GROW=1 STD_EVENTS=1 run --dry-run "$V8" "$LOGS"
+P_CAP=$(plan_pred)
+check "STD_NO_GROW predicts a smaller file"   between "$P_CAP" 0 $((P_FREE * 2 / 3))
+check "CSV notes the capped bitrate"          grep -q "bitrate capped at source" "$(newest "$LOGS" '*.csv')"
+check "mode line shows no_grow=1"             grep -q "no_grow=1" "$WORK/out.txt"
 
 # ---------------------------------------------------------------------------
 echo

@@ -17,6 +17,7 @@ struct ContentView: View {
     @AppStorage("crf") private var crf = 20
     @AppStorage("audioK") private var audioK = 160
     @AppStorage("originals") private var originals: OriginalsPolicy = .delete
+    @AppStorage("noGrow") private var noGrow = false
 
     // Window-only flags. An ObservableObject instead of @State: the Command
     // Line Tools (no Xcode) cannot expand SwiftUI's @State macro.
@@ -27,7 +28,7 @@ struct ContentView: View {
         s.source = source; s.logDir = logDir
         s.resolution = resolution; s.fps = fps; s.encoder = encoder
         s.bitrateFactorPct = factor; s.minBitrateK = minK; s.maxBitrateK = maxK
-        s.crf = crf; s.audioBitrateK = audioK; s.originals = originals
+        s.crf = crf; s.audioBitrateK = audioK; s.originals = originals; s.noGrow = noGrow
         return s
     }
 
@@ -161,6 +162,12 @@ struct ContentView: View {
                         }
                     }
                     Button("Reset") { factor = 125; crf = 20; resetBitrates() }.controlSize(.small)
+                }
+                GridRow {
+                    Text("Size")
+                    Toggle("Never above the source bitrate (new files stay about as small as the originals)", isOn: $noGrow)
+                        .help("Caps the video bitrate at the source's, even below the minimum above. Low-bitrate sources then stay small; their quality is not raised.")
+                    EmptyView()
                 }
                 GridRow {
                     Text("Audio")

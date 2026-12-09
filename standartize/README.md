@@ -134,6 +134,12 @@ All settings can also come from environment variables. The app uses these:
 | `STD_VBR_FACTOR_PCT` | `125` | Hardware encoder: output bitrate = source bitrate × this % … |
 | `STD_VBR_MIN_K`, `STD_VBR_MAX_K` | `1500`, `5000` | … limited to this range in kb/s |
 | `STD_X264_CRF` | `20` | Quality for `--encoder x264` (0–51, lower = better and larger) |
+| `STD_NO_GROW` | `0` | `1`: the video bitrate is never above the source's, even below `STD_VBR_MIN_K`, so a low-bitrate source is not inflated (x264: caps `-maxrate`). The new file can still be slightly bigger, because audio is re-encoded at the chosen bitrate. |
+
+The plan also prints **Predicted new size**: duration × (video + audio
+bitrate) per file. With the hardware encoder it is close, since the bitrate is
+set; with x264 (constant quality) it is rough. A dry run writes each file's
+prediction into the CSV's `out_bytes` column.
 | `STD_EVENTS` | `0` | `1` = print machine-readable progress lines (below) |
 
 Invalid values (odd sizes, `29.97` fps, `9000`–`5000` kb/s…) stop the script
@@ -191,8 +197,8 @@ script, bundled inside the app, so every safety rule below applies unchanged.
 | Area | What it does |
 |------|--------------|
 | **Target** | *Videos*: the folder to convert. Use **Choose…** or drop a folder on the window. *Logs*: where the `.log`/`.csv` go (default `~/Library/Logs/Video Standardizer`). |
-| **Parameters** | Resolution (480p · 720p · 1080p · 1440p · 4K), frame rate (24 · 25 · 30 · 50 · 60), encoder (hardware / x264), video quality (bitrate rule and range, or the x264 CRF slider), audio bitrate, and originals (delete after checks / keep as `name_720p30.mp4`). Choosing a resolution or frame rate resets the bitrate range to a sensible default (+50 % above 30 fps). All settings are remembered. |
-| **Preview** | Dry run: scans and shows the plan (to convert, already standard, unreadable, estimated time) and changes nothing. |
+| **Parameters** | Resolution (480p · 720p · 1080p · 1440p · 4K), frame rate (24 · 25 · 30 · 50 · 60), encoder (hardware / x264), video quality (bitrate rule and range, or the x264 CRF slider), audio bitrate, **Size** (*Never above the source bitrate*, `STD_NO_GROW=1`), and originals (delete after checks / keep as `name_720p30.mp4`). Choosing a resolution or frame rate resets the bitrate range to a sensible default (+50 % above 30 fps). All settings are remembered. |
+| **Preview** | Dry run: scans and shows the plan (to convert, already standard, unreadable, predicted size of the new files, estimated time) and changes nothing. |
 | **Start** | Converts. With *Delete originals* it asks for confirmation first. |
 | **Progress** | Scan progress, then an overall bar (files, % of total video time, time left), the current file with its own bar, speed and time left, ✓/✗ counters, failures grouped by cause with what to do about each (see *Reason codes* below), a list of finished files with sizes or the reason for a failure, unreadable files (also after real runs), and **Open Log / Open CSV / Show Logs Folder / ffmpeg Errors**. *Script output* shows the raw text. The Dock icon shows the overall %. |
 | **Retry failed** | After a run with failures, runs again on only the failed files (current settings; the list is saved as `retry_failed_<time>.txt` in the log folder and passed with `--only-list`). |
@@ -218,7 +224,7 @@ reads one event line per step:
 |-------|--------|
 | `START` | version, width, height, fps, encoder, dry_run, keep_originals, log_dir, source |
 | `SCAN` | index, total, path |
-| `PLAN` | total, convert, skip, broken, video_seconds, bytes, estimate_seconds |
+| `PLAN` | total, convert, skip, broken, video_seconds, bytes, estimate_seconds, predicted_bytes |
 | `BROKEN` | path |
 | `FILE` | index, count, duration_s, bytes, "codec/audio,WxH,fps", path |
 | `PROG` | file_%, position_s, duration_s, speed_x, overall_%, overall_eta_s, file_eta_s |

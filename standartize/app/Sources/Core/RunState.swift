@@ -16,6 +16,7 @@ struct RunState {
     struct Plan: Equatable {
         var total = 0, convert = 0, skip = 0, broken = 0
         var mediaSeconds = 0, bytes: Int64 = 0, estimateSeconds = 0
+        var predictedBytes: Int64 = 0   // 0: older script without a forecast
     }
 
     struct CurrentFile: Equatable {
@@ -37,6 +38,7 @@ struct RunState {
         let reason: String
         let code: String            // FailureKind code; "" for converted files
         var ok: Bool { return status == "CONVERTED" }
+        var grew: Bool { return ok && outputBytes > sourceBytes }
     }
 
     var phase: Phase = .starting
@@ -54,6 +56,7 @@ struct RunState {
     /// Failures per FailureKind code, and every failed path (not capped like `results`).
     var failureCounts: [String: Int] = [:]
     var failedPaths: [String] = []
+    var grewFiles = 0               // converted files whose new file is bigger than the original
     var elapsed = 0
     var logPath = "", csvPath = "", errorLogPath = ""
     var doneKind: String? = nil
@@ -72,9 +75,9 @@ struct RunState {
         case let .scan(index, total, path):
             phase = .scanning
             scanIndex = index; scanTotal = total; scanPath = path
-        case let .plan(total, convert, skip, broken, media, bytes, estimate):
+        case let .plan(total, convert, skip, broken, media, bytes, estimate, predicted):
             plan = Plan(total: total, convert: convert, skip: skip, broken: broken,
-                        mediaSeconds: media, bytes: bytes, estimateSeconds: estimate)
+                        mediaSeconds: media, bytes: bytes, estimateSeconds: estimate, predictedBytes: predicted)
             overallETA = estimate
             if !dryRun && convert > 0 { phase = .converting }
         case let .broken(path):
@@ -95,6 +98,7 @@ struct RunState {
             var code = ""
             if status == "CONVERTED" {
                 converted += 1; bytesIn += srcBytes; bytesOut += outBytes
+                if outBytes > srcBytes { grewFiles += 1 }
             } else {
                 failed += 1
                 code = FailureKind.code(status: status, reasonCode: reasonCode)
@@ -149,6 +153,9 @@ struct RunState {
         guard !dryRun, !failedPaths.isEmpty else { return nil }
         return failedPaths.joined(separator: "\n") + "\n"
     }
+
+    /// Bytes saved so far by converted files (negative: they grew in total).
+    var savedBytes: Int64 { return bytesIn - bytesOut }
 
     /// Failure groups, most common cause first: [(code, count)].
     var failureGroups: [(code: String, count: Int)] {
