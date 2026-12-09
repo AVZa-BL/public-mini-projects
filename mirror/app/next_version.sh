@@ -8,6 +8,8 @@
 # commit message decides: "#major" bumps the major number, "#minor" the minor
 # one, anything else the patch number. Without any tag the first version is
 # 1.0.0. Output, one per line: version=X.Y.Z and tag=mirror-vX.Y.Z.
+# The tags read from git always count mirror-v1.0.8 as well: the last release
+# published before the app moved to this repository, so the next one is newer.
 set -euo pipefail
 
 BUMP=auto
@@ -26,7 +28,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$TAGS_GIVEN" = "0" ]; then
-  TAGS=$(git tag -l 'mirror-v*' 2>/dev/null | tr '\n' ' ')
+  TAGS="$(git tag -l 'mirror-v*' 2>/dev/null | tr '\n' ' ' || true) mirror-v1.0.8"
 fi
 if [ "$MESSAGE_GIVEN" = "0" ] && [ "$BUMP" = "auto" ]; then
   MESSAGE=$(git log -1 --format=%B 2>/dev/null || true)

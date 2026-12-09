@@ -1,4 +1,57 @@
+# macOS Finder metadata
+.DS_Store
+._*
+
+# Editor and local scratch files
+*.swp
+*~
+.vscode/
+.idea/
+
+# Local mirror logs if LOG_DIR is pointed inside the repository
+*.log
+
+# Python caches
 __pycache__/
 *.pyc
 .pytest_cache/
-.DS_Store
+
+# vid-to-mp3: the input folder holds personal videos and the MP3s made from them
+vid-to-mp3/input/*
+!vid-to-mp3/input/.gitkeep
+
+# mirror app: build products of mirror/app/build_app.sh
+mirror/app/build/
+
+# standartize app: build products of standartize/app/build_app.sh
+standartize/app/build/
+
+# meeting-transcriber: recordings and transcripts are personal
+meeting-transcriber/data/
+meeting-transcriber/app/build/
+# meeting-transcriber: ffmpeg fetched by the engine when the system has none
+meeting-transcriber/ffmpeg/
+# meeting-transcriber: the Windows venv of README "Windows (command line)"
+meeting-transcriber/.venv/
+# meeting-transcriber phone apps: build products and local settings. Local.xcconfig holds the Apple team ID; keystore.properties and signing.properties the keystore's passwords.
+meeting-transcriber/ios/**/xcuserdata/
+meeting-transcriber/ios/**/DerivedData/
+meeting-transcriber/ios/**/*.xcuserstate
+meeting-transcriber/ios/**/*.xcodeproj/
+meeting-transcriber/ios/**/build/
+meeting-transcriber/ios/**/.build/
+meeting-transcriber/ios/**/.swiftpm/
+meeting-transcriber/ios/**/Local.xcconfig
+meeting-transcriber/android/**/local.properties
+meeting-transcriber/android/**/.gradle/
+meeting-transcriber/android/**/.cxx/
+meeting-transcriber/android/**/build/
+meeting-transcriber/android/third_party/
+meeting-transcriber/android/**/keystore.properties
+meeting-transcriber/android/**/signing.properties
+meeting-transcriber/android/**/*.jks
+meeting-transcriber/android/**/*.keystore
+meeting-transcriber/android/**/*.p12
+
+# anchor-memory plugin: auto-saved per-session checkpoint, not project state
+.anchor/
