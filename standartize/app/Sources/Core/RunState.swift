@@ -144,6 +144,12 @@ struct RunState {
 
     var isRunning: Bool { return phase != .finished }
 
+    /// The text of an --only-list file that retries every failed file of this run.
+    var retryListText: String? {
+        guard !dryRun, !failedPaths.isEmpty else { return nil }
+        return failedPaths.joined(separator: "\n") + "\n"
+    }
+
     /// Failure groups, most common cause first: [(code, count)].
     var failureGroups: [(code: String, count: Int)] {
         return FailureKind.order.compactMap { c in failureCounts[c].map { (code: c, count: $0) } }

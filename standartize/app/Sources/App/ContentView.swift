@@ -40,7 +40,10 @@ struct ContentView: View {
                 targetSection
                 parametersSection
                 actionBar
-                if let state = runner.state { ProgressPanel(state: state, showOutput: $flags.showOutput) }
+                if let state = runner.state {
+                    ProgressPanel(state: state, showOutput: $flags.showOutput,
+                                  onRetryFailed: retryAction)
+                }
             }
             .padding(16)
         }
@@ -57,8 +60,11 @@ struct ContentView: View {
             return true
         }
         .confirmationDialog("Delete the originals after converting?", isPresented: $flags.confirmDelete) {
-            Button("Convert and Delete Originals", role: .destructive) { runner.start(settings, dryRun: false) }
-            Button("Cancel", role: .cancel) {}
+            Button("Convert and Delete Originals", role: .destructive) {
+                runner.start(settings, dryRun: false, onlyList: flags.pendingOnlyList)
+                flags.pendingOnlyList = nil
+            }
+            Button("Cancel", role: .cancel) { flags.pendingOnlyList = nil }
         } message: {
             Text("Each original is deleted only after its new \(settings.tag) file passes every check (format, size, frame rate, audio, length, clean ending). Files that fail keep their original.")
         }
@@ -203,9 +209,7 @@ struct ContentView: View {
                 Button { runner.start(settings, dryRun: true) } label: { Label("Preview", systemImage: "eye") }
                     .help("Dry run: scan and show the plan, change nothing")
                     .disabled(!problems.isEmpty)
-                Button {
-                    if originals == .delete { flags.confirmDelete = true } else { runner.start(settings, dryRun: false) }
-                } label: { Label("Start", systemImage: "play.fill") }
+                Button { startRun(onlyList: nil) } label: { Label("Start", systemImage: "play.fill") }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!problems.isEmpty)
@@ -214,6 +218,36 @@ struct ContentView: View {
     }
 
     // MARK: - Helpers
+
+    private var retryAction: (() -> Void)? {
+        if busy || !problems.isEmpty { return nil }
+        return { retryFailed() }
+    }
+
+    private func startRun(onlyList: String?) {
+        if originals == .delete {
+            flags.pendingOnlyList = onlyList
+            flags.confirmDelete = true
+        } else {
+            runner.start(settings, dryRun: false, onlyList: onlyList)
+        }
+    }
+
+    /// Writes the failed paths of the last run to a list in the log folder and
+    /// runs again on only those files.
+    private func retryFailed() {
+        guard let text = runner.state?.retryListText else { return }
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let url = URL(fileURLWithPath: logDir).appendingPathComponent("retry_failed_\(stamp).txt")
+        do {
+            try FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            runner.reportStartupError("Could not write the retry list: \(error.localizedDescription)")
+            return
+        }
+        startRun(onlyList: url.path)
+    }
 
     private func resetBitrates() {
         let r = JobSettings.defaultRange(resolution, fps: fps)
@@ -276,6 +310,7 @@ struct ContentView: View {
 final class ViewFlags: ObservableObject {
     @Published var confirmDelete = false
     @Published var showOutput = false
+    @Published var pendingOnlyList: String? = nil
 }
 
 /// Read-only path display that truncates in the middle.

@@ -59,6 +59,14 @@ expect(groups.failureSummary == "2 length mismatch, 1 encode error, 1 not enough
 expect(groups.failedPaths.count == 5, "every failed path kept")
 for c in FailureKind.order { expect(!FailureKind.hint(c).isEmpty && FailureKind.label(c) != "" , "hint and label for \(c)") }
 
+expect(groups.retryListText == "f0.mp4\nf1.mp4\nf2.mp4\nf3.mp4\nf4.mp4\n", "retry list holds every failed path")
+var dryGroups = groups; dryGroups.dryRun = true
+expect(dryGroups.retryListText == nil, "no retry list after a preview")
+expect(RunState().retryListText == nil, "no retry list without failures")
+var only = JobSettings(); only.source = "/v"; only.logDir = "/l"
+expect(only.arguments(scriptPath: "/s.sh", dryRun: false, onlyList: "/l/retry.txt")
+       == ["/s.sh", "--yes", "--encoder", "vt", "--only-list", "/l/retry.txt", "/v", "/l"], "arguments with --only-list")
+
 var stopped = RunState()
 stopped.apply(.text("something"))
 stopped.finish(exitStatus: 130, stopRequested: true)

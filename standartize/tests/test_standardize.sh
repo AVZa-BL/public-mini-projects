@@ -148,6 +148,24 @@ STD_EVENTS=1 run --yes "$V2" "$LOGS"
 check "RESULT ends with the reason code"      grep -q $'^@@RESULT\t1\tFAILED_VALIDATION\t.*\tduration$' "$WORK/out.txt"
 
 # ---------------------------------------------------------------------------
+echo "== 4b. --only-list (the app's Retry failed)"
+cp "$WORK/full.mp4" "$V2/other.mp4"                 # not listed: must stay untouched
+printf 'half.mp4\nmissing.mp4\n' > "$WORK/retry.txt"
+run --yes --only-list "$WORK/retry.txt" "$V2" "$LOGS"
+CSV="$(newest "$LOGS" '*.csv')"
+check "the listed file was processed"         [ "$(grep -c ',FAILED_VALIDATION,' "$CSV")" = 1 ]
+check "the unlisted file is not in the CSV"   not_grep 'other.mp4' "$CSV"
+check "unlisted file untouched"               [ "$(props "$V2/other.mp4" | cut -d, -f2)" = 1920 ]
+check "found-count is reported"               grep -q "1 of 2 listed file(s) found" "$WORK/out.txt"
+printf 'nothing-here.mp4\n' > "$WORK/none.txt"
+STD_EVENTS=1 run --yes --only-list "$WORK/none.txt" "$V2" "$LOGS"
+check "no listed file found -> exit 0"       [ "$(rc)" = 0 ]
+check "no listed file found -> DONE empty"    grep -q $'^@@DONE\tempty' "$WORK/out.txt"
+run --yes --only-list "$WORK/does-not-exist.txt" "$V2" "$LOGS"
+check "unreadable list refused (exit 2)"      [ "$(rc)" = 2 ]
+rm -f "$V2/other.mp4"
+
+# ---------------------------------------------------------------------------
 echo "== 5. --keep-originals"
 V3="$WORK/v3"; mkdir -p "$V3"; cp "$WORK/full.mp4" "$V3/clip.mp4"; cp "$SRC/compliant.mp4" "$V3/other.mkv" 2>/dev/null
 run --yes --keep-originals "$V3" "$LOGS"

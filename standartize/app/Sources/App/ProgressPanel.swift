@@ -5,6 +5,8 @@ import AppKit
 struct ProgressPanel: View {
     let state: RunState
     @Binding var showOutput: Bool
+    /// Starts a run of only the failed files; nil hides the button.
+    var onRetryFailed: (() -> Void)? = nil
 
     var body: some View {
         GroupBox {
@@ -145,8 +147,16 @@ struct ProgressPanel: View {
     /// Failures grouped by cause, each with what to do next.
     private var failureGroups: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: "\(state.failed) failed — originals kept: \(state.failureSummary)")
-                .font(.subheadline.weight(.medium)).foregroundStyle(.red)
+            HStack {
+                Text(verbatim: "\(state.failed) failed — originals kept: \(state.failureSummary)")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.red)
+                Spacer()
+                if let retry = onRetryFailed, state.phase == .finished, state.retryListText != nil {
+                    Button { retry() } label: { Label("Retry failed (\(state.failedPaths.count))", systemImage: "arrow.clockwise") }
+                        .controlSize(.small)
+                        .help("Runs again on only the files that failed, with the current settings")
+                }
+            }
             ForEach(state.failureGroups, id: \.code) { g in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(verbatim: "\(g.count) × \(FailureKind.label(g.code))").font(.caption.weight(.semibold))

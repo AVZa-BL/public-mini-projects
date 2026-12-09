@@ -104,9 +104,11 @@ struct JobSettings: Equatable {
         return problems
     }
 
-    func arguments(scriptPath: String, dryRun: Bool) -> [String] {
+    /// `onlyList`: a file of source-relative paths; only those videos are processed.
+    func arguments(scriptPath: String, dryRun: Bool, onlyList: String? = nil) -> [String] {
         var args = [scriptPath, "--yes", "--encoder", encoder.rawValue]
         if dryRun { args.append("--dry-run") }
+        if let list = onlyList { args += ["--only-list", list] }
         if originals == .keep { args.append("--keep-originals") }
         args.append(source)
         args.append(logDir)

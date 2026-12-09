@@ -26,7 +26,7 @@ final class Runner: ObservableObject {
         return library.appendingPathComponent("Logs/Video Standardizer").path
     }()
 
-    func start(_ settings: JobSettings, dryRun: Bool) {
+    func start(_ settings: JobSettings, dryRun: Bool, onlyList: String? = nil) {
         guard process == nil else { return }
         guard let script = Runner.bundledScriptURL else {
             startupError = "The standardizer script is missing from the app bundle."
@@ -41,7 +41,7 @@ final class Runner: ObservableObject {
 
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = settings.arguments(scriptPath: script.path, dryRun: dryRun)
+        p.arguments = settings.arguments(scriptPath: script.path, dryRun: dryRun, onlyList: onlyList)
         var env = ProcessInfo.processInfo.environment
         for (k, v) in settings.environment() { env[k] = v }
         // Apps started from the Finder get a short PATH; the script adds
@@ -95,6 +95,8 @@ final class Runner: ObservableObject {
             DispatchQueue.main.async { self?.finish(status: status) }
         }
     }
+
+    func reportStartupError(_ message: String) { startupError = message }
 
     /// Asks the script to stop. Its TERM handler stops ffmpeg, deletes the
     /// half-written file and keeps the original. If it has not exited after

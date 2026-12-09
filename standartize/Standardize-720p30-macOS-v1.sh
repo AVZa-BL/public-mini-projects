@@ -28,6 +28,9 @@
 #    ./Standardize-720p30-macOS-v1.sh --encoder x264    software encoder (slower, smaller)
 #    ./Standardize-720p30-macOS-v1.sh --yes             no confirmation prompt
 #    ./Standardize-720p30-macOS-v1.sh --size 1920x1080 --fps 60   other standard
+#    ./Standardize-720p30-macOS-v1.sh --only-list FILE  only the videos listed in FILE
+#        (one path per line, relative to the source folder, as in the CSV/events;
+#         used by the app's "Retry failed")
 #    ./Standardize-720p30-macOS-v1.sh [options] "/videos/dir" "/logs/dir"
 #
 #  The defaults below (720p30) can also be overridden with environment
@@ -59,7 +62,7 @@ LEGACY_TMP_TAG="__std1080tmp__"
 VIDEO_EXTS="mp4 m4v mov mkv avi wmv flv f4v webm mpg mpeg mpe m2v m2ts mts ts vob 3gp 3g2 ogv asf rm rmvb divx dv mxf"
 
 # ---- options -----------------------------------------------------------------
-DRY_RUN=0; KEEP_ORIGINALS=0; ENCODER="vt"; ASSUME_YES=0; POSITIONAL=()
+DRY_RUN=0; KEEP_ORIGINALS=0; ENCODER="vt"; ASSUME_YES=0; ONLY_LIST=""; POSITIONAL=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)         DRY_RUN=1 ;;
@@ -68,7 +71,8 @@ while [ $# -gt 0 ]; do
     --encoder)         shift; ENCODER="$1" ;;
     --size)            shift; TARGET_W="${1%%x*}"; TARGET_H="${1##*x}" ;;
     --fps)             shift; TARGET_FPS="$1" ;;
-    -h|--help)         sed -n '2,33p' "$0"; exit 0 ;;
+    --only-list)       shift; ONLY_LIST="$1"; [ -n "$ONLY_LIST" ] || { echo "--only-list needs a file"; exit 2; } ;;
+    -h|--help)         sed -n '2,36p' "$0"; exit 0 ;;
     -*)                echo "Unknown option: $1"; exit 2 ;;
     *)                 POSITIONAL+=("$1") ;;
   esac
@@ -78,6 +82,9 @@ done
 [ ${#POSITIONAL[@]} -ge 2 ] && LOG_DIR="${POSITIONAL[1]}"
 SRC_ROOT="${SRC_ROOT%/}"
 case "$ENCODER" in vt|x264) ;; *) echo "--encoder must be vt or x264"; exit 2 ;; esac
+if [ -n "$ONLY_LIST" ] && { [ ! -f "$ONLY_LIST" ] || [ ! -r "$ONLY_LIST" ]; }; then
+  echo "Invalid setting: --only-list file not readable: $ONLY_LIST"; exit 2
+fi
 
 # ---- validate the standard (whole numbers only; sizes must be even for 4:2:0)
 is_int() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
@@ -247,11 +254,25 @@ while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
   find "$SRC_ROOT" \( -type d -name '.*' ! -path "$SRC_ROOT" -prune \) -o \
        \( -type f \( "${FIND_EXT[@]}" \) ! -name '._*' ! -name "*.${TMP_TAG}.mp4" ! -name "*.${LEGACY_TMP_TAG}.mp4" ! -name '*__standardizing__*' -print0 \) 2>/dev/null | sort -z)
 
+# --only-list: keep only the listed videos (exact relative paths; bash 3.2 has
+# no associative arrays, so one grep per file: fine for the sizes involved)
+if [ -n "$ONLY_LIST" ]; then
+  KEEP=()
+  for f in ${FILES[@]+"${FILES[@]}"}; do
+    grep -Fxq -- "$(relp "$f")" "$ONLY_LIST" && KEEP+=("$f")
+  done
+  say "Only list : $ONLY_LIST (${#KEEP[@]} of $(grep -c . "$ONLY_LIST") listed file(s) found)"
+  FILES=(${KEEP[@]+"${KEEP[@]}"})
+fi
+
 ORPHANS=()
 while IFS= read -r -d '' f; do ORPHANS+=("$f"); done < <(find "$SRC_ROOT" -type f -name '*__standardizing__*' ! -name '._*' -print0 2>/dev/null)
 
 TOTAL=${#FILES[@]}
-if [ "$TOTAL" -eq 0 ]; then say "No video files found."; emit DONE empty; release_lock; exit 0; fi
+if [ "$TOTAL" -eq 0 ]; then
+  if [ -n "$ONLY_LIST" ]; then say "None of the listed videos were found."; else say "No video files found."; fi
+  emit DONE empty; release_lock; exit 0
+fi
 
 # ---- scan (probe every file once) ----------------------------------------------------
 ACTION=(); DUR=(); INFO=(); VBK=(); HASAUD=(); DURF=()

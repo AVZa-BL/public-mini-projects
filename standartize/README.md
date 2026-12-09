@@ -113,6 +113,7 @@ arguments are used.
 | `--encoder x264` | Use the software encoder (`libx264`, CRF 20). It is slower (speed on your Mac not measured) and usually makes smaller files. |
 | `--size WxH` | Another output size, e.g. `--size 1920x1080` (see [Other standards](#other-standards)). |
 | `--fps N` | Another frame rate, e.g. `--fps 60`. |
+| `--only-list FILE` | Process only the videos listed in `FILE`, one path per line, relative to the source folder (as in the CSV and events). Unlisted videos are not scanned or touched. Used by the app's **Retry failed**. Example: `grep ',FAILED_' run.csv \| cut -d'"' -f2 \| sed "s#^$SRC/##" > retry.txt` |
 | `-h`, `--help` | Show the built-in help. |
 
 ### Other standards
@@ -194,6 +195,7 @@ script, bundled inside the app, so every safety rule below applies unchanged.
 | **Preview** | Dry run: scans and shows the plan (to convert, already standard, unreadable, estimated time) and changes nothing. |
 | **Start** | Converts. With *Delete originals* it asks for confirmation first. |
 | **Progress** | Scan progress, then an overall bar (files, % of total video time, time left), the current file with its own bar, speed and time left, ✓/✗ counters, failures grouped by cause with what to do about each (see *Reason codes* below), a list of finished files with sizes or the reason for a failure, unreadable files (also after real runs), and **Open Log / Open CSV / Show Logs Folder / ffmpeg Errors**. *Script output* shows the raw text. The Dock icon shows the overall %. |
+| **Retry failed** | After a run with failures, runs again on only the failed files (current settings; the list is saved as `retry_failed_<time>.txt` in the log folder and passed with `--only-list`). |
 | **Stop** (⌘.) | Stops after cleaning up: the file in progress keeps its original and its half-written copy is deleted. **Start** again continues where it stopped. Quitting during a run asks first and does the same. |
 
 **Build and install** (needs only the Xcode Command Line Tools, `xcode-select --install`):
