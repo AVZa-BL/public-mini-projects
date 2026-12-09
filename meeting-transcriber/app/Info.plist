@@ -31,7 +31,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Built from the mini-projs repository (meeting-transcriber/).</string>
+	<string>Built from the public-mini-projects repository (meeting-transcriber/).</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Meeting Transcriber records what this Mac plays during a call (the other side), so the transcript has both sides. No picture and no screen are recorded.</string>
 	<key>NSMicrophoneUsageDescription</key>

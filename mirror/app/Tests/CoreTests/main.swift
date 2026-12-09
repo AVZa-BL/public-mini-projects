@@ -1,0 +1,157 @@
+import Foundation
+
+// Minimal test program for the platform-independent core: compiled together
+// with Sources/Core on Linux (CI) or macOS, no XCTest needed.
+
+var failures = 0
+func check(_ condition: Bool, _ message: String, line: Int = #line) {
+    if !condition {
+        failures += 1
+        print("FAIL (line \(line)): \(message)")
+    }
+}
+
+let parser = OutputParser()
+
+// Individual line formats.
+check(parser.parse("Drive Mirror started at 2026-10-01 11:22:46") == .started("2026-10-01 11:22:46"), "started line")
+check(parser.parse("Log: /tmp/x.log") == .logFile("/tmp/x.log"), "log line")
+check(parser.parse("--- Mirroring to TARGET1: /Volumes/HDD 2tb/34 ---") == .targetBegan(label: "TARGET1", path: "/Volumes/HDD 2tb/34"), "target began line")
+check(parser.parse("INFO: TARGET1 preflight scan; no target changes will be made.") == .preflight(label: "TARGET1"), "preflight line")
+check(parser.parse("INFO: TARGET1 plan: 12 file(s), 4.2 GB to copy; 3 deletion(s).") == .plan(label: "TARGET1", files: 12, size: "4.2 GB", deletions: 3), "plan line")
+check(parser.parse("INFO: TARGET2 real transfer started at 2026-10-01 01:59:35.") == .transferStarted(label: "TARGET2"), "transfer started line")
+check(parser.parse("INFO: TARGET2 is not mounted; skipping: /Volumes/(none)") == .targetOutcome(label: "TARGET2", outcome: .notMounted, text: "INFO: TARGET2 is not mounted; skipping: /Volumes/(none)"), "not mounted line")
+check(parser.parse("INFO: TARGET1 verification: file counts match.") == .verification(label: "TARGET1", matched: true, text: "verification: file counts match."), "verification match line")
+check(parser.parse("INFO: TARGET1 verification: file counts match except 1 known unreadable source file(s).") == .verification(label: "TARGET1", matched: true, text: "verification: file counts match except 1 known unreadable source file(s)."), "verification explained-gap line")
+check(parser.parse("INFO: Mirror version 4: 2135 video(s), 2167 file(s), 792.9 GB from SSDport CH1/34.") == .versionRecorded("Mirror version 4: 2135 video(s), 2167 file(s), 792.9 GB from SSDport CH1/34."), "version line")
+check(parser.parse("INFO: 6 line(s) not shown (Apple metadata deletions and directory timestamp updates).") == .info("6 line(s) not shown (Apple metadata deletions and directory timestamp updates)."), "plain info line")
+check(parser.parse("WARNING: 1 source entr(y/ies) cannot be opened by macOS and will be SKIPPED by rsync:") == .unreadableSource(count: 1), "unreadable count line")
+check(parser.parse("WARNING:   /Volumes/AZ/34/AR/x.mp4") == .other("WARNING:   /Volumes/AZ/34/AR/x.mp4"), "indented warning continuation is not a warning")
+check(parser.parse("WARNING: TARGET1 rsync exited with status 25 on attempt 1 of 3; retrying after 2s.") == .retry(label: "TARGET1", status: 25, attempt: 1, maxAttempts: 3), "retry line")
+check(parser.parse("WARNING: TARGET2 verification: file counts differ (source 2167 vs target 2166). See the itemized list above for details.") == .verification(label: "TARGET2", matched: false, text: "verification: file counts differ (source 2167 vs target 2166). See the itemized list above for details."), "verification differ line")
+check(parser.parse("WARNING: Mirror completed with warnings: 1 succeeded (0 with skipped files), 1 failed.") == .summary(.completedWithWarnings, "WARNING: Mirror completed with warnings: 1 succeeded (0 with skipped files), 1 failed."), "completed with warnings summary")
+check(parser.parse("WARNING: TARGET1 preflight reported status 23 (partial: some source files are unreadable); continuing with the real transfer.") == .warning("TARGET1 preflight reported status 23 (partial: some source files are unreadable); continuing with the real transfer."), "plain warning line")
+check(parser.parse("SUCCESS: TARGET1 mirror completed on attempt 1 of 3.") == .targetOutcome(label: "TARGET1", outcome: .ok, text: "SUCCESS: TARGET1 mirror completed on attempt 1 of 3."), "target ok line")
+check(parser.parse("SUCCESS (with warnings): TARGET2 mirror completed on attempt 2 of 3; rsync status 23 means some source files could not be read and were skipped (see WARNING lines above).") == .targetOutcome(label: "TARGET2", outcome: .partial, text: "SUCCESS (with warnings): TARGET2 mirror completed on attempt 2 of 3; rsync status 23 means some source files could not be read and were skipped (see WARNING lines above)."), "target partial line")
+check(parser.parse("SUCCESS: All 2 attempted target mirror(s) completed.") == .summary(.success, "SUCCESS: All 2 attempted target mirror(s) completed."), "success summary")
+check(parser.parse("SUCCESS (with warnings): All 2 attempted target mirror(s) completed; 2 of them skipped unreadable source file(s) (1 listed before the transfer).") == .summary(.successWithWarnings, "SUCCESS (with warnings): All 2 attempted target mirror(s) completed; 2 of them skipped unreadable source file(s) (1 listed before the transfer)."), "success with warnings summary")
+check(parser.parse("ERROR: TARGET1 mirror refused by the deletion limit; the target was not changed.") == .targetOutcome(label: "TARGET1", outcome: .failed, text: "ERROR: TARGET1 mirror refused by the deletion limit; the target was not changed."), "target refused line")
+check(parser.parse("ERROR: TARGET1 mirror is incomplete: a target directory stands where the source has a file (see the WARNING above); remove that directory on the target and rerun.") == .targetOutcome(label: "TARGET1", outcome: .failed, text: "ERROR: TARGET1 mirror is incomplete: a target directory stands where the source has a file (see the WARNING above); remove that directory on the target and rerun."), "target incomplete line")
+check(parser.parse("ERROR: TARGET1 mirror failed after 3 attempt(s); last rsync status was 12.") == .targetOutcome(label: "TARGET1", outcome: .failed, text: "ERROR: TARGET1 mirror failed after 3 attempt(s); last rsync status was 12."), "target failed line")
+check(parser.parse("ERROR: Source volume is not mounted: /Volumes/AZ") == .error("Source volume is not mounted: /Volumes/AZ"), "plain error line")
+check(parser.parse("ERROR: All attempted target mirrors failed (1 of 1).") == .summary(.failure, "ERROR: All attempted target mirrors failed (1 of 1)."), "failure summary")
+check(parser.parse("PROGRESS: TARGET1 copied 0 of 0 planned file(s), 0 KB in 2s; 1 known unreadable source file(s) skipped (rsync status 23).") == .transferSummary(label: "TARGET1", text: "copied 0 of 0 planned file(s), 0 KB in 2s; 1 known unreadable source file(s) skipped (rsync status 23)."), "transfer summary line")
+check(parser.parse("rsync(87818): error: /Volumes/X/34/a.mp4: open (2) in /Users/me: No such file or directory") == .rsyncError("rsync(87818): error: /Volumes/X/34/a.mp4: open (2) in /Users/me: No such file or directory"), "openrsync error line")
+check(parser.parse("rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1356) [sender=3.2.7]") == .rsyncError("rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1356) [sender=3.2.7]"), "GNU rsync error line")
+check(parser.parse(">f+++++++ AR/clip.mp4") == .itemized(">f+++++++ AR/clip.mp4"), "itemized copy line")
+check(parser.parse("*deleting   AR/old.mp4") == .itemized("*deleting   AR/old.mp4"), "itemized deletion line")
+check(parser.parse("\u{04}.d..t.... ./\r") == .itemized(".d..t.... ./"), "EOT and CR are stripped")
+check(parser.parse("Drive Mirror finished at 2026-10-01 11:23:15") == .finished("2026-10-01 11:23:15"), "finished line")
+check(parser.parse("") == .other(""), "empty line")
+
+// Progress lines.
+let progress = parser.parse("[ 42% | 17/40 | 3.4 GB/8.0 GB | ETA 3m 20s] >f+++++++ AR/some clip [final].mp4")
+check(progress == .progress(TransferProgress(percent: 42, started: 17, planFiles: 40, doneSize: "3.4 GB", planSize: "8.0 GB", eta: "3m 20s", item: ">f+++++++ AR/some clip [final].mp4")), "progress line: \(progress)")
+check(parser.parse("[100% | 40/40 | 8.0 GB/8.0 GB | ETA --] >f+++++++ last.mp4") == .progress(TransferProgress(percent: 100, started: 40, planFiles: 40, doneSize: "8.0 GB", planSize: "8.0 GB", eta: "--", item: ">f+++++++ last.mp4")), "progress line at 100%")
+check(parser.parse("[not a progress line]") == .other("[not a progress line]"), "bracket line that is not progress")
+
+// The complete sample run.
+let sampleProblems = SampleRun.verify()
+check(sampleProblems.isEmpty, "sample run: \(sampleProblems.joined(separator: "; "))")
+
+// Overall fraction while running.
+var model = ProgressModel(targetLabels: ["TARGET1", "TARGET2"])
+check(model.overallFraction == 0, "idle fraction")
+model.apply(.started("t"))
+check(model.overallFraction > 0 && model.overallFraction < 0.1, "starting fraction is small: \(model.overallFraction)")
+model.apply(.targetBegan(label: "TARGET1", path: "/Volumes/A/34"))
+check(model.currentFraction == nil, "preflight is indeterminate")
+model.apply(.plan(label: "TARGET1", files: 4, size: "1.0 GB", deletions: 0))
+model.apply(.transferStarted(label: "TARGET1"))
+check(model.currentFraction == 0, "transfer starts at 0")
+model.apply(.progress(TransferProgress(percent: 50, started: 2, planFiles: 4, doneSize: "0.5 GB", planSize: "1.0 GB", eta: "10s", item: ">f x")))
+check(model.currentFraction == 0.5, "fraction follows the percent")
+check(model.overallFraction > 0.2 && model.overallFraction < 0.3, "overall fraction halfway through target 1 of 2: \(model.overallFraction)")
+model.apply(.transferSummary(label: "TARGET1", text: "copied 4 of 4 planned file(s), 1.0 GB in 20s."))
+model.apply(.targetOutcome(label: "TARGET1", outcome: .ok, text: "SUCCESS: TARGET1 mirror completed on attempt 1 of 3."))
+check(model.finishedTargetCount == 1, "one target finished")
+check(model.overallFraction == 0.5, "overall fraction after target 1 of 2: \(model.overallFraction)")
+model.apply(.targetOutcome(label: "TARGET2", outcome: .notMounted, text: "INFO: TARGET2 is not mounted; skipping: /Volumes/B"))
+model.apply(.finished("t"))
+model.apply(.summary(.success, "SUCCESS: All 1 attempted target mirror(s) completed."))
+model.complete(exitStatus: 0, stopped: false)
+check(model.outcome == .success, "clean run is a success: \(String(describing: model.outcome))")
+check(model.statusText == "Mirror completed", "status text for success")
+
+// A failure and a stop.
+var failed = ProgressModel(targetLabels: ["TARGET1"])
+failed.apply(.started("t"))
+failed.apply(.error("Source volume is not mounted: /Volumes/AZ"))
+failed.complete(exitStatus: 1, stopped: false)
+check(failed.outcome == .failure("Source volume is not mounted: /Volumes/AZ"), "failure carries the last error")
+check(failed.target("TARGET1")?.outcome == .failed, "pending target is failed after a failing exit")
+check(failed.overallFraction == 1, "fraction is full once done")
+var stopped = ProgressModel(targetLabels: ["TARGET1"])
+stopped.apply(.targetBegan(label: "TARGET1", path: "/Volumes/A/34"))
+stopped.complete(exitStatus: 143, stopped: true)
+check(stopped.outcome == .stopped, "stopped outcome")
+check(stopped.statusText == "Stopped", "status text for stopped")
+
+// Unknown labels are ignored, known ones tracked.
+var single = ProgressModel(targetLabels: ["TARGET1"])
+single.apply(.targetOutcome(label: "TARGET2", outcome: .notMounted, text: "INFO: TARGET2 is not mounted; skipping: /Volumes/(none)"))
+check(single.targets.count == 1, "a label outside the configuration adds no target")
+
+// Configuration.
+var config = RunConfiguration(sourceName: "AZ", target1Name: "HDD 2tb", target2Name: "", subfolder: "34", dryRun: false, maxDelete: "1000", logDirectory: "/tmp/logs")
+check(config.validationProblems().isEmpty, "valid single-target configuration: \(config.validationProblems())")
+check(config.targetLabels == ["TARGET1"], "one label without a second target")
+check(config.environment()["TARGET2_VOLUME_NAME"] == RunConfiguration.noneSentinel, "second target replaced by the sentinel")
+check(config.environment()["STARTUP_DELAY_SEC"] == "0" && config.environment()["PAUSE_AT_END"] == "0" && config.environment()["MIRROR_SELECTED"] == "1" && config.environment()["ASK_SOURCE"] == "0", "non-interactive environment")
+check(config.environment()["DRYRUN"] == "0", "dry run off")
+config.target2Name = "SSDport CH1"
+config.dryRun = true
+check(config.targetLabels == ["TARGET1", "TARGET2"], "two labels with a second target")
+check(config.environment()["TARGET2_VOLUME_NAME"] == "SSDport CH1" && config.environment()["DRYRUN"] == "1", "second target and dry run passed through")
+check(config.volumeName(forLabel: "TARGET2") == "SSDport CH1", "label to volume name")
+config.target2Name = "HDD 2tb"
+check(config.validationProblems() == ["The two targets must be different drives."], "duplicate targets: \(config.validationProblems())")
+config.target2Name = "AZ"
+check(config.validationProblems() == ["The source cannot also be a target."], "source as target: \(config.validationProblems())")
+config.target2Name = ""
+config.sourceName = ""
+config.subfolder = "../x"
+config.maxDelete = "lots"
+check(config.validationProblems().count == 3, "three problems: \(config.validationProblems())")
+check(RunConfiguration.subfolderProblem("34") == nil && RunConfiguration.subfolderProblem("a/b") == nil, "relative folders are fine")
+check(RunConfiguration.subfolderProblem("/abs") != nil && RunConfiguration.subfolderProblem("a/../b") != nil && RunConfiguration.subfolderProblem("a/..") != nil && RunConfiguration.subfolderProblem("") != nil && RunConfiguration.subfolderProblem(".") != nil, "unsafe folders are refused")
+// The same spellings the script and the helper accept and refuse (see test_mirror_external_drives.sh).
+for plain in ["34", "a/b", "34/", "34//", "Projects/34", ".hidden", "a/.hidden", "...", "a b", "\u{FC}", "x..y", "..x", "e\u{301}", "a/\u{301}"] {
+    check(RunConfiguration.subfolderProblem(plain) == nil, "\"\(plain)\" is a plain folder")
+}
+let unsafeFolders = [
+    "", "/", "//", ".", "..", "/abs",                    // nothing, the drive, or outside it
+    "./", "././", "./34", "34/.", "34/./nested", "a//b", "//34", "34//nested",  // "." and empty parts: "./" is the whole drive
+    "../34", "34/..", "34/../x",                         // leaving the folder
+    "a\tb", "a\nb", "34\n", "34\n\n", "34/\n", "\n34", "34\r", "a\r\nb", "a\u{1}b", "a\u{7F}b",  // control characters, also at the end
+    // A "/" or "." followed by a combining mark is one Character in Swift, but still a "/" for the script:
+    "./\u{301}", "/\u{301}x", "a//\u{301}", "a/./\u{301}b", "../\u{301}x", "\u{600}/.",
+]
+for folder in unsafeFolders {
+    check(RunConfiguration.subfolderProblem(folder) != nil, "\(folder.debugDescription) is refused")
+}
+config.maxDelete = "none"
+check(!config.validationProblems().contains("The deletion limit must be a whole number or \"none\"."), "\"none\" is an accepted deletion limit")
+
+// Version text.
+check(AppInfo.versionString(info: ["CFBundleShortVersionString": "1.2.0", "CFBundleVersion": "14", "DriveMirrorGitCommit": "3fa9c2d"]) == "1.2.0 (14) · 3fa9c2d", "version string")
+check(AppInfo.versionString(info: ["CFBundleShortVersionString": "1.2.0", "CFBundleVersion": "1.2.0"]) == "1.2.0", "version string without build")
+check(AppInfo.versionString(info: nil) == "0.0.0", "version string without info")
+
+if failures == 0 {
+    print("All core checks passed.")
+    exit(0)
+} else {
+    print("\(failures) core check(s) failed.")
+    exit(1)
+}

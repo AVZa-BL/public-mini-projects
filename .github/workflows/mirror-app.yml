@@ -1,0 +1,225 @@
+name: Drive Mirror app
+
+# Builds the macOS app that wraps mirror/mirror_external_drives.command.
+# - Every pull request touching mirror/ runs the cheap Linux checks
+#   (shell syntax, ShellCheck, Info.plist, the Swift core tests).
+# - The macOS build runs for pull requests that change the app's own code or
+#   this workflow, for every merge to main that touches mirror/, and on
+#   manual dispatch.
+# - A merge to main also bumps the mirror-vX.Y.Z tag and publishes a GitHub
+#   Release with the zipped app; "#minor" or "#major" in the merge commit
+#   message chooses a larger bump than the default patch bump.
+
+on:
+  pull_request:
+    paths:
+      - "mirror/**"
+      - ".github/workflows/mirror-app.yml"
+  push:
+    branches: [main]
+    paths:
+      - "mirror/**"
+      - ".github/workflows/mirror-app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-app-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prepare:
+    name: Version and Linux checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      build: ${{ steps.version.outputs.build }}
+      build_app: ${{ steps.decide.outputs.build_app }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether the macOS build is needed
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          build_app=true
+          if [ "$EVENT" = "pull_request" ]; then
+            git fetch --no-tags origin "$BASE_REF"
+            if git diff --name-only "origin/$BASE_REF...HEAD" | grep -qE '^(mirror/app/|\.github/workflows/mirror-app\.yml)'; then
+              build_app=true
+            else
+              build_app=false
+            fi
+          fi
+          echo "build_app=$build_app" >> "$GITHUB_OUTPUT"
+          echo "macOS build: $build_app"
+
+      - name: Compute the next version from the mirror-v* tags
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          git fetch --tags --force origin
+          eval "$(mirror/app/next_version.sh)"
+          if [ "$EVENT" = "push" ]; then
+            build="$RUN_NUMBER"
+          elif [ "$EVENT" = "pull_request" ]; then
+            build="pr$PR_NUMBER.$RUN_NUMBER"
+          else
+            build="dev.$RUN_NUMBER"
+          fi
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
+          echo "Next version: $version ($tag), build $build"
+
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install --yes shellcheck
+
+      - name: Check the build scripts
+        working-directory: mirror/app
+        run: |
+          bash -n build_app.sh next_version.sh test_next_version.sh
+          shellcheck --shell=bash build_app.sh next_version.sh test_next_version.sh
+          ./test_next_version.sh
+
+      - name: Keep Sources/App free of SwiftUI macro wrappers
+        working-directory: mirror/app
+        # From the macOS 27 SDK on, the state wrapper and its relatives are
+        # macros whose plugin ships only inside Xcode; a Mac with the Command
+        # Line Tools alone cannot build them. ObservableObject-based wrappers
+        # (StateObject, ObservedObject, EnvironmentObject) are fine.
+        run: |
+          found=0
+          for file in Sources/App/*.swift; do
+            if sed 's#//.*$##' "$file" | grep -nE '@(State|Binding|Environment|FocusState|AppStorage|SceneStorage|GestureState|Namespace|ScaledMetric|Bindable|Observable)\b'; then
+              echo "::error file=mirror/app/$file::uses a SwiftUI macro-backed wrapper; use ObservableObject + @StateObject/@ObservedObject/@EnvironmentObject (CODEX_HANDOFF.md, invariant 33)."
+              found=1
+            fi
+          done
+          [ "$found" = 0 ] && echo "No SwiftUI macro-backed wrappers in Sources/App."
+          exit "$found"
+
+      - name: Check Info.plist
+        working-directory: mirror/app
+        run: |
+          sed -e 's/__VERSION__/1.0.0/' -e 's/__BUILD__/1/' -e 's/__COMMIT__/abc1234/' Info.plist |
+            python3 -c 'import plistlib, sys; d = plistlib.loads(sys.stdin.buffer.read()); assert d["CFBundleExecutable"] == "DriveMirror"; print("Info.plist ok")'
+
+      - name: Check the icon set
+        working-directory: mirror/app
+        run: python3 make_icon.py --check
+
+  core-tests:
+    name: Swift core tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: swift:6.0
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Compile and run the core tests
+        working-directory: mirror/app
+        run: |
+          swiftc -module-name CoreTests Sources/Core/*.swift Tests/CoreTests/main.swift -o /tmp/core-tests
+          /tmp/core-tests
+
+  build-app:
+    name: Build the app (macOS)
+    needs: [prepare, core-tests]
+    if: needs.prepare.outputs.build_app == 'true'
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build the universal app
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD: ${{ needs.prepare.outputs.build }}
+        run: mirror/app/build_app.sh --version "$VERSION" --build "$BUILD" --zip
+
+      - name: Smoke-test the built app
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          APP="mirror/app/build/Drive Mirror.app"
+          "$APP/Contents/MacOS/DriveMirror" --version | tee /tmp/version.txt
+          grep -F "$VERSION" /tmp/version.txt
+          "$APP/Contents/MacOS/DriveMirror" --self-test
+          bash -n "$APP/Contents/Resources/mirror_external_drives.command"
+          cmp "$APP/Contents/Resources/mirror_external_drives.command" mirror/mirror_external_drives.command
+          lipo -archs "$APP/Contents/MacOS/DriveMirror"
+          codesign --verify --deep --strict "$APP"
+          ls -l mirror/app/build/*.zip
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Drive-Mirror-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}
+          path: mirror/app/build/Drive-Mirror-*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Tag and publish the release
+    needs: [prepare, build-app]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: mirror-app-release
+      cancel-in-progress: false
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download the built app
+        uses: actions/download-artifact@v4
+        with:
+          name: Drive-Mirror-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}
+          path: dist
+
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          git fetch --tags --force origin
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "Tag $TAG already exists; nothing to publish."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Drive Mirror app $VERSION"
+          git push origin "$TAG"
+          notes=$(printf '%s\n\n%s\n' \
+            "Drive Mirror.app $VERSION, built from commit ${GITHUB_SHA:0:7} with the mirror script of that commit." \
+            "Install: unzip, move \"Drive Mirror.app\" to Applications, then on first launch allow it under System Settings > Privacy & Security (the app is signed ad hoc, not notarized). Details: mirror/README.md, section \"Drive Mirror app\".")
+          gh release create "$TAG" dist/Drive-Mirror-*.zip \
+            --repo "$REPO" \
+            --title "Drive Mirror $VERSION" \
+            --notes "$notes" \
+            --generate-notes

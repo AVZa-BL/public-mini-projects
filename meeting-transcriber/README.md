@@ -344,7 +344,7 @@ Gatekeeper is unchanged (right-click → Open on a downloaded app, as before).
   Recording (−) and allow it again, or in Terminal: `tccutil reset ScreenCapture com.github.avza-bl.meeting-transcriber` for the
   screen capture, `tccutil reset AudioCapture com.github.avza-bl.meeting-transcriber` for the audio tap's permission,
   `tccutil reset Microphone …` for the microphone; then start the recording again.
-- The other apps of this repository (launcher, mirror, legal, economy) are ad-hoc signed the same way; the same certificate
+- The other apps of this repository (mirror, standartize) are ad-hoc signed the same way; the same certificate
   and secret could serve them.
 
 ## Calls: your microphone and the other side

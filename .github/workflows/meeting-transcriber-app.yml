@@ -1,0 +1,169 @@
+name: Meeting Transcriber app
+
+# Cheap Linux checks (shell, Info.plist, icon, the Swift core tests), then a universal build and smoke test on a
+# macOS runner; the built app is uploaded as an artifact.
+
+on:
+  push:
+    paths:
+      - "meeting-transcriber/app/**"
+      - "meeting-transcriber/mt.py"
+      - "meeting-transcriber/VERSION"
+      - "meeting-transcriber/requirements.txt"
+      - ".github/workflows/meeting-transcriber-app.yml"
+  pull_request:
+    paths:
+      - "meeting-transcriber/app/**"
+      - "meeting-transcriber/mt.py"
+      - "meeting-transcriber/VERSION"
+      - "meeting-transcriber/requirements.txt"
+      - ".github/workflows/meeting-transcriber-app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: meeting-transcriber-app-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Linux checks and core tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: swift:6.0
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install ShellCheck and Python
+        # When Canonical's DNS is down (11 Nov 2026: no name under ubuntu.com resolved from the hosted runners for hours,
+        # actions/runner-images issue 15296, while github.com did), the packages come from kernel.org's mirror instead.
+        run: |
+          if ! getent hosts archive.ubuntu.com >/dev/null; then
+            echo "ubuntu.com does not resolve here (Canonical's DNS): the packages come from mirrors.kernel.org instead"
+            sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://mirrors.kernel.org/ubuntu#g' \
+              /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+          fi
+          apt-get update && apt-get install --yes shellcheck python3
+
+      - name: Check the build script
+        working-directory: meeting-transcriber/app
+        run: |
+          bash -n build_app.sh
+          shellcheck --shell=bash build_app.sh
+
+      - name: Check Info.plist
+        working-directory: meeting-transcriber/app
+        run: |
+          sed -e 's/__VERSION__/1.0.0/' -e 's/__BUILD__/1/' -e 's/__COMMIT__/abc1234/' Info.plist |
+            python3 -c 'import plistlib, sys; d = plistlib.loads(sys.stdin.buffer.read()); assert d["CFBundleExecutable"] == "MeetingTranscriber"; assert d["NSMicrophoneUsageDescription"]; print("Info.plist ok")'
+
+      - name: App icon matches make_icon.py
+        run: python3 meeting-transcriber/app/make_icon.py --check
+
+      - name: Keep Sources/App free of SwiftUI macro wrappers
+        working-directory: meeting-transcriber/app
+        # From the macOS 27 SDK on, @State and relatives are macros whose plugin ships only inside
+        # Xcode. ObservableObject-based wrappers (StateObject, ObservedObject, EnvironmentObject) keep the app
+        # buildable with the Command Line Tools alone.
+        run: |
+          found=0
+          for file in Sources/App/*.swift; do
+            if sed 's#//.*$##' "$file" | grep -nE '@(State|Binding|Environment|FocusState|AppStorage|SceneStorage|GestureState|Namespace|ScaledMetric|Bindable|Observable)\b'; then
+              echo "::error file=meeting-transcriber/app/$file::uses a SwiftUI macro-backed wrapper; use ObservableObject + @StateObject/@ObservedObject/@EnvironmentObject."
+              found=1
+            fi
+          done
+          exit "$found"
+
+      - name: Parse the app sources
+        working-directory: meeting-transcriber/app
+        # SwiftUI and AppKit exist only on macOS (the build job below compiles them); this catches syntax errors early.
+        # diagnose_tap.swift is a script with top-level code: it must be parsed on its own, because with several files
+        # swiftc treats none of them as the main file and rejects top-level statements.
+        run: |
+          swiftc -parse Sources/App/*.swift Sources/Core/*.swift
+          swiftc -parse diagnose_tap.swift
+
+      - name: Compile and run the core tests
+        working-directory: meeting-transcriber/app
+        run: |
+          swiftc -module-name CoreTests Sources/Core/*.swift Tests/CoreTests/main.swift -o /tmp/core-tests
+          /tmp/core-tests
+
+  build-app:
+    name: Build the app (macOS)
+    needs: checks
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Optional: with the repository secrets MT_SIGNING_P12 (base64 of the .p12 that app/make_signing_identity.sh makes) and
+      # MT_SIGNING_P12_PASSWORD, every release is signed with the project's one identity and macOS keeps the app's permissions
+      # across updates. Without them the build is ad-hoc signed, and the permissions are lost at every update.
+      - name: Import the project signing identity (only when the secrets exist)
+        env:
+          MT_SIGNING_P12: ${{ secrets.MT_SIGNING_P12 }}
+          MT_SIGNING_P12_PASSWORD: ${{ secrets.MT_SIGNING_P12_PASSWORD }}
+        run: |
+          if [ -z "$MT_SIGNING_P12" ]; then
+            echo "No MT_SIGNING_P12 secret: the app is ad-hoc signed (its permissions are lost at every update; see README > Permissions)." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(uuidgen)
+          printf '%s' "$MT_SIGNING_P12" | base64 --decode > "$RUNNER_TEMP/identity.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/identity.p12" -k "$KEYCHAIN" -P "$MT_SIGNING_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          openssl pkcs12 -in "$RUNNER_TEMP/identity.p12" -passin "pass:$MT_SIGNING_P12_PASSWORD" -nokeys -clcerts -out "$RUNNER_TEMP/cert.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$KEYCHAIN" "$RUNNER_TEMP/cert.pem"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" "$(security list-keychains -d user | tr -d '" ' | tr '\n' ' ')"
+          security find-identity -v -p codesigning "$KEYCHAIN"
+          echo "MT_SIGN_IDENTITY=Meeting Transcriber Signing" >> "$GITHUB_ENV"
+          echo "The app is signed with the project identity: macOS keeps its permissions across updates." | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -f "$RUNNER_TEMP/identity.p12"
+
+      - name: Build the universal app
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: meeting-transcriber/app/build_app.sh --build "$RUN_NUMBER" --zip
+
+      - name: Compile the tap diagnostic tool
+        # app/diagnose_tap.swift is built by the user on the Mac where the computer's-sound track stays silent (README > Calls);
+        # it is not run here (no sound device on a runner), only compiled, so a Core Audio API change shows up in CI.
+        working-directory: meeting-transcriber/app
+        run: swiftc -O diagnose_tap.swift -o "$RUNNER_TEMP/diagnose_tap" && ls -l "$RUNNER_TEMP/diagnose_tap"
+
+      - name: Smoke-test the built app
+        run: |
+          APP="meeting-transcriber/app/build/Meeting Transcriber.app"
+          "$APP/Contents/MacOS/MeetingTranscriber" --version
+          "$APP/Contents/MacOS/MeetingTranscriber" --self-test
+          "$APP/Contents/Resources/python/arm64/bin/python3" --version
+          "$APP/Contents/Resources/python/x86_64/bin/python3" --version || echo "(x86_64 runtime cannot run on this runner)"
+          # Running the bundled interpreter must not write .pyc files into the sealed bundle (codesign would then fail below).
+          PYTHONDONTWRITEBYTECODE=1 "$APP/Contents/Resources/python/arm64/bin/python3" -m venv /tmp/mt-venv \
+            && PYTHONDONTWRITEBYTECODE=1 /tmp/mt-venv/bin/python -c "import sys; print(sys.version)"
+          test "$(tr -d ' \n' < "$APP/Contents/Resources/engine/VERSION")" = "$(tr -d ' \n' < meeting-transcriber/VERSION)"
+          python3 "$APP/Contents/Resources/engine/mt.py" --version
+          lipo -archs "$APP/Contents/MacOS/MeetingTranscriber"
+          plutil -p "$APP/Contents/Info.plist" | grep -q NSAudioCaptureUsageDescription     # without it the audio tap is silent
+          codesign --verify --deep --strict "$APP"
+          codesign -d -r- "$APP" 2>&1 | grep '^designated' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Meeting-Transcriber-${{ github.run_number }}
+          path: meeting-transcriber/app/build/Meeting-Transcriber-*.zip
+          if-no-files-found: error
+          retention-days: 30

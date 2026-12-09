@@ -1,0 +1,194 @@
+name: Meeting Transcriber Android
+
+# The Android app: JVM tests of the core and of the app, whisper.cpp built for arm64 with all ggml CPU variants, Android
+# lint, a release APK signed with the four MT_ANDROID_* signing secrets when all exist (else the debug key, said in the
+# summary and as a warning), uploaded as an artifact. The emulator job (instrumented tests on x86_64: the made-up line filter through
+# Android's ICU, the Tiny model on the speed-check clip) runs only when started by hand with "emulator" ticked.
+# Nothing here runs on an ARM phone.
+
+on:
+  push:
+    paths:
+      - "meeting-transcriber/android/**"
+      - "meeting-transcriber/shared/**"
+      - "meeting-transcriber/VERSION"
+      - ".github/workflows/meeting-transcriber-android.yml"
+  pull_request:
+    paths:
+      - "meeting-transcriber/android/**"
+      - "meeting-transcriber/shared/**"
+      - "meeting-transcriber/VERSION"
+      - ".github/workflows/meeting-transcriber-android.yml"
+  workflow_dispatch:
+    inputs:
+      emulator:
+        description: "Also run the instrumented tests on an x86_64 emulator (API 34)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: meeting-transcriber-android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  apk:
+    name: Tests and release APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash   # bash -eo pipefail: a failing apksigner is not hidden by tee
+        working-directory: meeting-transcriber/android
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: whisper.cpp v1.9.6
+        run: tools/fetch_whisper_cpp.sh
+
+      - name: No bidirectional control characters in the sources
+        # Lint's BidiSpoofing check is off (app/build.gradle.kts: it did not finish on these sources); this does its job.
+        env:
+          LC_ALL: C.UTF-8
+        run: |
+          if grep -rnP '[\x{202A}-\x{202E}\x{2066}-\x{2069}]' app/src core/src; then
+            echo "error: bidirectional control characters in the sources (above)" >&2
+            exit 1
+          fi
+
+      - name: Speech spans on the host (the C segmenter against faster-whisper's spans)
+        # app/src/main/cpp/speech_segments.c cuts the chunks as mt.py's speech_spans does; its test needs no Android.
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/test/cpp/speech_segments_test.c \
+            app/src/main/cpp/speech_segments.c -lm -o "$RUNNER_TEMP/speech_segments_test"
+          "$RUNNER_TEMP/speech_segments_test"
+
+      - name: Signing key (only when the secrets exist)
+        # Gradle signs with the release key only when all four are set (app/build.gradle.kts), else with the debug key.
+        env:
+          KS: ${{ secrets.MT_ANDROID_KEYSTORE }}
+          KS_PASS: ${{ secrets.MT_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.MT_ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.MT_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/mt.p12"
+            echo "MT_KS=$RUNNER_TEMP/mt.p12" >> "$GITHUB_ENV"
+          fi
+          missing=""
+          [ -n "$KS" ] || missing="$missing MT_ANDROID_KEYSTORE"
+          [ -n "$KS_PASS" ] || missing="$missing MT_ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$KEY_ALIAS" ] || missing="$missing MT_ANDROID_KEY_ALIAS"
+          [ -n "$KEY_PASS" ] || missing="$missing MT_ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "### Secrets not set:$missing. This APK is debug-signed. It will not install over an APK signed with another key: uninstall first, which deletes recordings that were not exported." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Tests and release APK
+        env:
+          MT_KS_PASS: ${{ secrets.MT_ANDROID_KEYSTORE_PASSWORD }}
+          MT_KEY_ALIAS: ${{ secrets.MT_ANDROID_KEY_ALIAS }}
+          MT_KEY_PASS: ${{ secrets.MT_ANDROID_KEY_PASSWORD }}
+          MT_VERSION_CODE: ${{ github.run_number }}
+        # AGP 9 makes JVM test tasks for the tested build type only; app/build.gradle.kts turns them on for armRelease.
+        run: ./gradlew :core:test :app:testArmReleaseUnitTest :app:assembleArmRelease :app:lintArmRelease
+
+      - name: Test and lint reports (when a step failed)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Meeting-Transcriber-Android-reports-${{ github.run_number }}
+          path: |
+            meeting-transcriber/android/core/build/reports/tests/
+            meeting-transcriber/android/app/build/reports/
+          if-no-files-found: ignore
+
+      - name: Verify the signature and list the native libraries
+        run: |
+          APK=$(ls app/build/outputs/apk/arm/release/*.apk)
+          CERTS=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK")
+          {
+            echo "### APK"
+            echo '```'
+            ls -l "$APK"
+            echo "$CERTS"
+            unzip -l "$APK" 'lib/*'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          unzip -l "$APK" 'lib/arm64-v8a/libggml-cpu-android_armv8.0_1.so' > /dev/null
+          if grep -q 'CN=Android Debug' <<< "$CERTS"; then
+            echo "::warning::This APK is debug-signed (Signer #1 certificate DN: CN=Android Debug): it will not install over an APK signed with the release key."
+            echo "### Warning: this APK is debug-signed (CN=Android Debug)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Meeting-Transcriber-Android-${{ github.run_number }}
+          path: meeting-transcriber/android/app/build/outputs/apk/arm/release/*.apk
+          if-no-files-found: error
+
+  emulator:
+    name: Instrumented tests on the emulator
+    if: github.event_name == 'workflow_dispatch' && inputs.emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: whisper.cpp v1.9.6
+        run: meeting-transcriber/android/tools/fetch_whisper_cpp.sh
+
+      - name: Build the app and the test APK before the emulator starts
+        # The first dispatched run (46323170354) lost its runner ("received a shutdown signal") while Gradle compiled
+        # beside the booted emulator. Built first, with the daemon stopped, the emulator step only installs and runs.
+        working-directory: meeting-transcriber/android
+        run: |
+          ./gradlew :app:assembleEmulatorDebug :app:assembleEmulatorDebugAndroidTest
+          ./gradlew --stop
+
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Instrumented tests (x86_64, API 34)
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          working-directory: meeting-transcriber/android
+          script: ./gradlew :app:connectedEmulatorDebugAndroidTest
+
+      - name: Instrumented test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Meeting-Transcriber-Android-emulator-${{ github.run_number }}
+          path: meeting-transcriber/android/app/build/reports/androidTests/
+          if-no-files-found: ignore

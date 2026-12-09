@@ -1,0 +1,40 @@
+name: Test drive mirror
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: mirror
+
+jobs:
+  shell-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install --yes rsync shellcheck
+
+      - name: Check shell syntax
+        run: |
+          bash -n mirror_external_drives.command
+          bash -n test_mirror_external_drives.sh
+          bash -n delete_ghost_files.sh
+          bash -n select_source_and_mirror.command
+
+      - name: Run ShellCheck
+        run: >-
+          shellcheck --shell=bash
+          mirror_external_drives.command
+          test_mirror_external_drives.sh
+          delete_ghost_files.sh
+          select_source_and_mirror.command
+
+      - name: Run behavioral tests
+        run: ./test_mirror_external_drives.sh

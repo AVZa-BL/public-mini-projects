@@ -64,8 +64,8 @@ print_secrets() {
   echo "Optional, so that the releases built by GitHub Actions keep the permissions too: store these two repository secrets"
   echo "(Settings > Secrets and variables > Actions, or with the GitHub CLI):"
   echo
-  echo "  gh secret set MT_SIGNING_P12_PASSWORD --repo AVZa-BL/mini-projs --body '$pass'"
-  echo "  base64 < '$dir/identity.p12' | gh secret set MT_SIGNING_P12 --repo AVZa-BL/mini-projs"
+  echo "  gh secret set MT_SIGNING_P12_PASSWORD --repo AVZa-BL/public-mini-projects --body '$pass'"
+  echo "  base64 < '$dir/identity.p12' | gh secret set MT_SIGNING_P12 --repo AVZa-BL/public-mini-projects"
   echo
   echo "The .p12 file stays at $dir/identity.p12 until you delete it (it holds the private key: keep it to yourself)."
 }
@@ -137,8 +137,8 @@ echo
 echo "Optional, so that the releases built by GitHub Actions keep the permissions too: store these two repository secrets"
 echo "(Settings > Secrets and variables > Actions, or with the GitHub CLI):"
 echo
-echo "  gh secret set MT_SIGNING_P12_PASSWORD --repo AVZa-BL/mini-projs --body '$PASS'"
-echo "  base64 < '$WORK/identity.p12' | gh secret set MT_SIGNING_P12 --repo AVZa-BL/mini-projs"
+echo "  gh secret set MT_SIGNING_P12_PASSWORD --repo AVZa-BL/public-mini-projects --body '$PASS'"
+echo "  base64 < '$WORK/identity.p12' | gh secret set MT_SIGNING_P12 --repo AVZa-BL/public-mini-projects"
 echo
 echo "(Run those now if you want them: the .p12 is deleted when this script ends. Later: ./make_signing_identity.sh --export.)"
 read -r -p "Press Return to finish (the temporary files are then deleted). " _ || true

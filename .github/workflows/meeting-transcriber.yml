@@ -1,0 +1,233 @@
+name: Test meeting-transcriber
+
+# The phone apps have workflows of their own (meeting-transcriber-ios.yml, meeting-transcriber-android.yml): a change only
+# inside ios/ or android/ does not start this one. GitHub reads the list in order, so each "!" pattern comes after the one
+# it narrows. shared/ stays in: the shared-files job checks it against mt.py.
+on:
+  push:
+    paths:
+      - "meeting-transcriber/**"
+      - "!meeting-transcriber/ios/**"
+      - "!meeting-transcriber/android/**"
+      - ".github/workflows/meeting-transcriber.yml"
+  pull_request:
+    paths:
+      - "meeting-transcriber/**"
+      - "!meeting-transcriber/ios/**"
+      - "!meeting-transcriber/android/**"
+      - ".github/workflows/meeting-transcriber.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  shared-files:
+    name: Phone apps' shared files
+    # shared/ holds what the iPhone and Android apps port from mt.py (the made-up line filter, test vectors, languages),
+    # made by tools/export_shared.py. Made again here, they must be the committed files byte for byte, untracked ones
+    # included; then their tests (tests/test_export_shared.py) run.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Regenerate the phone apps' shared files from mt.py
+        run: python3 -I meeting-transcriber/tools/export_shared.py --out meeting-transcriber/shared
+
+      - name: They must equal the committed ones
+        run: |
+          git diff --exit-code -- meeting-transcriber/shared
+          untracked=$(git status --porcelain --untracked-files=all -- meeting-transcriber/shared)
+          if [ -n "$untracked" ]; then
+            echo "::error::the export made files that are not committed: $untracked"
+            exit 1
+          fi
+
+      - name: Install pytest
+        run: python3 -m pip install pytest
+
+      - name: Exporter tests
+        run: python3 -m pytest -q meeting-transcriber/tests/test_export_shared.py
+
+  meeting-transcriber-tests:
+    name: Tests (Python ${{ matrix.python }})
+    # Pinned: ubuntu-latest moved to 26.04, for which setup-python has no 3.9 build (3.9 exists for 22.04 and 24.04).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12"]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install ffmpeg (the audio-format tests)
+        run: sudo apt-get update -q && sudo apt-get install --yes -q ffmpeg
+
+      - name: Install pytest, numpy and soundfile
+        run: python3 -m pip install pytest pytest-timeout numpy soundfile
+
+      # The tests cover the parts that need no model, microphone or API key (chunking, line format, reading many
+      # audio formats, output files, translation batching with a fake client); the speech model is not downloaded in CI.
+      # --timeout: a test that hangs (a control line nobody listens for) fails with its stack, not at the job's timeout.
+      - name: Run tests
+        run: python3 -m pytest meeting-transcriber/tests -v --timeout 300
+
+  meeting-transcriber-tests-windows:
+    name: Tests (Windows, Python 3.12)
+    # mt.py on Windows: the control channel on stdin instead of the POSIX signals, UTF-8 output, the name rules, the
+    # retried replace, the CUDA fallback (faked: the runner has no GPU and no sound device). The POSIX-signal tests skip.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg (the audio-format tests)
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Install pytest, numpy and soundfile
+        run: python -m pip install pytest pytest-timeout numpy soundfile
+
+      # --basetemp: a short, predictable folder for the tests' files under the runner's temp folder. PYTHONUTF8: about
+      # 40 reads and writes in the tests name no encoding and would use cp1252 here; it also puts every in-process
+      # mt.py call in UTF-8 mode, so mt.py's locale-dependent paths (cp1252 pipes) are covered only by the subprocess
+      # tests in test_windows.py that remove it from their child's environment.
+      - name: Run tests
+        env:
+          PYTHONUTF8: "1"
+        run: python -m pytest meeting-transcriber/tests -v --timeout 300 --basetemp "${{ runner.temp }}\pytest"
+
+      # The Windows probe (tools/win_probe.py) on a machine without audio devices or a GPU. With sounddevice and
+      # ctranslate2 installed its audio and CUDA checks run against PortAudio with no device and CTranslate2 with no GPU,
+      # not only their "not installed" path; --strict fails the step when a check hits a bug in the probe. It also runs
+      # after failed tests (its report helps most then), and without PYTHONUTF8, so its encoding check sees a pipe as a
+      # user's PC gives it.
+      - name: Install the probe's optional packages
+        if: ${{ !cancelled() }}
+        run: python -m pip install sounddevice ctranslate2
+
+      - name: Windows probe
+        if: ${{ !cancelled() }}
+        run: python meeting-transcriber/tools/win_probe.py --ci --strict --out probe.json
+
+      - name: Upload the probe report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-probe
+          path: probe.json
+          if-no-files-found: ignore
+
+  meeting-transcriber-engine-windows:
+    name: Engine on Windows (Python 3.12)
+    # README "Windows (command line)" as a user follows it, with the real speech engine, on windows-latest (at the last
+    # run the image windows-2025-vs2026, Windows Server 2025; its Windows2025-VS2026-Readme.md lists no ffmpeg; no sound
+    # device, no GPU): a venv and requirements.txt, then the steps of tools/win_e2e.py, each printing one PASS or FAIL
+    # line per check and failing the step on a FAIL. mt.py runs with Whisper tiny (about 75 MB), without PYTHONUTF8 (a
+    # user's PC has none; a pipe is cp1252 here), without ANTHROPIC_API_KEY and --to (nothing is translated), and without
+    # the folders on PATH that hold ffmpeg, so static-ffmpeg fetches it as on a PC that has none. Every step after the
+    # install runs even when an earlier one failed: each reports on its own. Each win_e2e.py step has a time budget
+    # (STEP_BUDGET in the tool) at least 60 s below its timeout-minutes here, so a hang ends with the tool's FAIL line;
+    # the job's timeout is above the steps' together (tests/test_win_e2e.py checks both).
+    runs-on: windows-latest
+    timeout-minutes: 55
+    defaults:
+      run:
+        working-directory: meeting-transcriber
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: meeting-transcriber/requirements.txt
+
+      # The README's install lines with two differences: python for py -3.12 (setup-python's 3.12 is the one on PATH),
+      # and no winget lines (the image has its own Python and the Visual C++ 2022 runtime). requirements.txt has lower
+      # bounds only, so this installs what is newest at run time; the next step records it.
+      - name: Install as the README says (a venv, requirements.txt)
+        timeout-minutes: 10
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install -r requirements.txt
+
+      - name: Record the installed versions (pip freeze, uploaded with the results)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\e2e" | Out-Null
+          .venv\Scripts\python -m pip freeze --all | Tee-Object -FilePath "$env:RUNNER_TEMP\e2e\pip-freeze.txt"
+
+      - name: Import the native packages
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: .venv\Scripts\python tools\win_e2e.py imports
+
+      # Windows' own speech synthesizer (System.Speech) speaks two known English sentences into встреча.wav. Without an
+      # English voice the input is the committed clip tools\win_e2e_sentence.flac (the same sentences, espeak-ng) as
+      # встреча.flac: the log then says "SPEECH: FALLBACK" and the run gets a notice. Either way it is speech, and the
+      # later steps check what the engine decoded of it.
+      - name: Make the speech input with a Cyrillic name
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: .venv\Scripts\python tools\win_e2e.py speech "$env:RUNNER_TEMP\e2e"
+
+      # Runs mt.py prepare once more when it failed on what looks like a network failure (INFRA lines in the log).
+      - name: mt.py prepare (ffmpeg from static-ffmpeg, Whisper tiny)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 11
+        run: .venv\Scripts\python tools\win_e2e.py prepare "$env:RUNNER_TEMP\e2e"
+
+      - name: mt.py transcribe, stdout and stderr through pipes
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: .venv\Scripts\python tools\win_e2e.py transcribe "$env:RUNNER_TEMP\e2e"
+
+      # The control channel with the real engine, twice: stdin is a pipe that gets the line pause once and then stays
+      # open, and mt.py must end by itself (exit 0, not 15 as on the end of stdin) with the transcript, @@OUT and
+      # @@DONE 0; then stdin is closed as soon as @@DONE is read, and mt.py must still exit 0.
+      - name: mt.py transcribe with MT_CONTROL=stdin and @@ events
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        run: .venv\Scripts\python tools\win_e2e.py control "$env:RUNNER_TEMP\e2e"
+
+      - name: mt.py --help, --version and devices (no sound device here)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: .venv\Scripts\python tools\win_e2e.py cli "$env:RUNNER_TEMP\e2e"
+
+      - name: Upload the input, the transcripts and the installed versions
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-e2e
+          path: |
+            ${{ runner.temp }}/e2e/*.wav
+            ${{ runner.temp }}/e2e/*.flac
+            ${{ runner.temp }}/e2e/*.txt
+            ${{ runner.temp }}/e2e/*.json
+            ${{ runner.temp }}/e2e/control/*.txt
+            ${{ runner.temp }}/e2e/control-close/*.txt
+          if-no-files-found: ignore

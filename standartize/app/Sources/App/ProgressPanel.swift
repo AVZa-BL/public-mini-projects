@@ -1,0 +1,210 @@
+import SwiftUI
+import AppKit
+
+/// The live view of a run: scan → plan → overall and per-file progress → results.
+struct ProgressPanel: View {
+    let state: RunState
+    @Binding var showOutput: Bool
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                if state.phase == .scanning || (state.phase == .starting) { scanning }
+                if let plan = state.plan { planTiles(plan) }
+                if state.phase == .converting || (state.phase == .finished && !state.dryRun && state.plan != nil) { overall }
+                if let file = state.current, state.phase == .converting { currentFile(file) }
+                if !state.results.isEmpty { resultsList }
+                if !state.brokenFiles.isEmpty && state.dryRun { brokenList }
+                footer
+            }
+            .padding(6)
+        } label: {
+            Text(state.dryRun ? "Preview (dry run — nothing is changed)" : "Progress")
+        }
+    }
+
+    // MARK: pieces
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            switch state.phase {
+            case .starting, .scanning:
+                ProgressView().controlSize(.small)
+                Text("Scanning videos…").font(.headline)
+            case .converting:
+                ProgressView().controlSize(.small)
+                Text("Converting to \(state.target)").font(.headline)
+            case .finished:
+                Image(systemName: icon).foregroundStyle(iconColor)
+                Text(finishedTitle).font(.headline)
+            }
+            Spacer()
+            if state.converted + state.failed > 0 {
+                Label(String(state.converted), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    .help("Converted")
+                Label(String(state.failed), systemImage: "xmark.circle.fill").foregroundStyle(state.failed > 0 ? .red : .secondary)
+                    .help("Failed (original kept)")
+            }
+        }
+        .monospacedDigit()
+    }
+
+    private var scanning: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ProgressView(value: Double(state.scanIndex), total: Double(max(state.scanTotal, 1)))
+            Text(verbatim: state.scanTotal > 0 ? "\(state.scanIndex) / \(state.scanTotal)  \(state.scanPath)" : "Looking for video files…")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        }
+    }
+
+    private func planTiles(_ p: RunState.Plan) -> some View {
+        HStack(spacing: 10) {
+            tile("To convert", "\(p.convert)", "\(Format.duration(p.mediaSeconds)) · \(Format.bytes(p.bytes))")
+            tile("Already standard", "\(p.skip)", "skipped")
+            tile("Unreadable", "\(p.broken)", "kept untouched", warn: p.broken > 0)
+            if state.dryRun {
+                tile("Estimated time", Format.duration(p.estimateSeconds), "rough, refined live during the run")
+            } else if state.phase == .finished {
+                tile("Elapsed", Format.duration(state.elapsed), "")
+            } else {
+                tile("Time left", Format.duration(state.overallETA), "live estimate")
+            }
+        }
+    }
+
+    private func tile(_ title: String, _ value: String, _ note: String, warn: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.title2.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(warn ? Color.orange : Color.primary)
+            Text(note).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+    }
+
+    private var overall: some View {
+        let count = state.current?.count ?? state.plan?.convert ?? 0
+        let doneFiles = state.converted + state.failed
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("All files").font(.subheadline.weight(.medium))
+                Spacer()
+                Text(verbatim: "\(doneFiles) / \(count) files · \(String(format: "%.1f", state.overallPercent)) %")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            ProgressView(value: min(state.overallPercent, 100), total: 100)
+        }
+    }
+
+    private func currentFile(_ f: RunState.CurrentFile) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(verbatim: "[\(f.index)/\(f.count)]").monospacedDigit().foregroundStyle(.secondary)
+                Text(f.path).lineLimit(1).truncationMode(.middle).font(.subheadline.weight(.medium))
+            }
+            ProgressView(value: min(f.percent, 100), total: 100)
+            HStack {
+                Text(f.info.replacingOccurrences(of: ",", with: " · ") + " · " + Format.bytes(f.bytes))
+                Spacer()
+                Text("\(Format.duration(f.position)) / \(Format.duration(f.durationSeconds)) · \(String(format: "%.1f", f.speed))× · \(Format.duration(f.eta)) left")
+            }
+            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.4)))
+    }
+
+    private var resultsList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Finished files (newest first)").font(.caption).foregroundStyle(.secondary)
+            List(state.results) { r in
+                HStack(spacing: 8) {
+                    Image(systemName: r.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundStyle(r.ok ? .green : .red)
+                    Text(r.path).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    if r.ok {
+                        Text("\(Format.bytes(r.sourceBytes)) → \(Format.bytes(r.outputBytes)) · \(Format.duration(r.elapsed))")
+                            .foregroundStyle(.secondary).monospacedDigit()
+                    } else {
+                        Text(r.reason.isEmpty ? r.status : r.reason).foregroundStyle(.red).lineLimit(1)
+                            .help(r.reason)
+                    }
+                }
+                .font(.caption)
+            }
+            .frame(minHeight: 120, maxHeight: 220)
+        }
+    }
+
+    private var brokenList: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Unreadable files (will not be touched)").font(.caption).foregroundStyle(.orange)
+            ForEach(state.brokenFiles.prefix(8), id: \.self) { Text("• " + $0).font(.caption).lineLimit(1).truncationMode(.middle) }
+            if state.brokenFiles.count > 8 { Text(verbatim: "… and \(state.brokenFiles.count - 8) more (see the CSV)").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if !state.logPath.isEmpty {
+                    Button("Open Log") { NSWorkspace.shared.open(URL(fileURLWithPath: state.logPath)) }
+                    Button("Open CSV") { NSWorkspace.shared.open(URL(fileURLWithPath: state.csvPath)) }
+                        .disabled(state.csvPath.isEmpty)
+                    Button("Show Logs Folder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: state.logPath)])
+                    }
+                    if !state.errorLogPath.isEmpty {
+                        Button("ffmpeg Errors") { NSWorkspace.shared.open(URL(fileURLWithPath: state.errorLogPath)) }
+                    }
+                }
+                Spacer()
+                Toggle("Script output", isOn: $showOutput).toggleStyle(.switch).controlSize(.small)
+            }
+            .controlSize(.small)
+            if showOutput {
+                ScrollView {
+                    Text(state.textLines.suffix(300).joined(separator: "\n"))
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(height: 140)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+            }
+        }
+    }
+
+    // MARK: outcome styling
+
+    private var icon: String {
+        switch state.outcome {
+        case .completed?, .preview?, .nothingToDo?: return "checkmark.seal.fill"
+        case .completedWithFailures?: return "exclamationmark.triangle.fill"
+        case .stopped?: return "stop.circle.fill"
+        default: return "xmark.octagon.fill"
+        }
+    }
+    private var iconColor: Color {
+        switch state.outcome {
+        case .completed?, .preview?, .nothingToDo?: return .green
+        case .completedWithFailures?, .stopped?: return .orange
+        default: return .red
+        }
+    }
+    private var finishedTitle: String {
+        switch state.outcome {
+        case .completed?: return "Done"
+        case .nothingToDo?: return "Nothing to convert — everything already matches"
+        case .completedWithFailures(let n)?: return "Done — \(n) failed (originals kept)"
+        case .preview?: return "Preview finished — nothing was changed"
+        case .stopped?: return "Stopped — press Start to continue"
+        case .failed(let why)?: return "Could not run: \(why)"
+        case nil: return "Finished"
+        }
+    }
+}

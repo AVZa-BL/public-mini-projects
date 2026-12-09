@@ -1,0 +1,541 @@
+#!/bin/bash
+# =============================================================================
+#  Standardize-720p30-macOS-v1.sh
+#
+#  Converts EVERY video under SOURCE_DIR (recursively) to one standard:
+#      container  MP4   (+faststart)
+#      video      H.264 High, 1280x720 (up- or down-scaled, aspect ratio kept,
+#                 black bars added when the shape is not 16:9), 30 fps CFR,
+#                 8-bit 4:2:0 (yuv420p; yuvj420p, the same sampling with a
+#                 full-range flag, is accepted: VideoToolbox keeps that flag)
+#      audio      AAC stereo 48 kHz 160 kb/s (videos without audio stay silent)
+#
+#  Safety model (originals are deleted ONLY after all checks pass):
+#    1. encode to a temporary file  "<name>.__std720tmp__.mp4"
+#    2. validate it with ffprobe: codec, 1280x720, 30 fps, pixel format,
+#       audio present if the source had audio, duration within max(2 s, 1 %)
+#       of the source, and the last 10 s decode without errors
+#    3. only then: replace / rename, then delete the original
+#    Any failure -> temp file removed, ORIGINAL KEPT, reason logged.
+#
+#  Files already compliant (mp4 + h264 + 1280x720 + 30 fps + 4:2:0 8-bit + aac)
+#  are skipped, so the script can be stopped (Ctrl+C) and re-run at any time.
+#
+#  Usage:
+#    ./Standardize-720p30-macOS-v1.sh                   scan, show plan, ask YES, run
+#    ./Standardize-720p30-macOS-v1.sh --dry-run         scan + plan only, changes nothing
+#    ./Standardize-720p30-macOS-v1.sh --keep-originals  write *_720p30.mp4, keep originals 
+#    ./Standardize-720p30-macOS-v1.sh --encoder x264    software encoder (slower, smaller)
+#    ./Standardize-720p30-macOS-v1.sh --yes             no confirmation prompt
+#    ./Standardize-720p30-macOS-v1.sh --size 1920x1080 --fps 60   other standard
+#    ./Standardize-720p30-macOS-v1.sh [options] "/videos/dir" "/logs/dir"
+#
+#  The defaults below (720p30) can also be overridden with environment
+#  variables, which is how the "Video Standardizer" app passes its settings:
+#    STD_WIDTH STD_HEIGHT STD_FPS STD_AUDIO_BITRATE STD_VBR_FACTOR_PCT
+#    STD_VBR_MIN_K STD_VBR_MAX_K STD_X264_CRF
+#  STD_EVENTS=1 adds machine-readable "@@" progress lines (see README).
+# =============================================================================
+
+SCRIPT_VERSION="v1.3"
+SRC_ROOT="/Volumes/SSDport CH1/34"
+LOG_DIR="$HOME/standartize videos"
+
+# ---- standard ---------------------------------------------------------------
+TARGET_W="${STD_WIDTH:-1280}"
+TARGET_H="${STD_HEIGHT:-720}"
+TARGET_FPS="${STD_FPS:-30}"
+AUDIO_BITRATE="${STD_AUDIO_BITRATE:-160k}"
+# Video bitrate (hardware encoder): source video bitrate x 1.25, clamped to a
+# range suited to 720p30 H.264 (roughly 3-5 Mb/s is typical for this size).
+VBR_FACTOR_PCT="${STD_VBR_FACTOR_PCT:-125}"
+VBR_MIN_K="${STD_VBR_MIN_K:-1500}"
+VBR_MAX_K="${STD_VBR_MAX_K:-5000}"
+X264_CRF="${STD_X264_CRF:-20}"   # used only with --encoder x264
+FREE_SPACE_RESERVE_MB=10240    # never fill the drive beyond this reserve
+# Temp tag of v1.1 (1080p). Its leftovers are cleaned up and never treated as
+# videos to convert.
+LEGACY_TMP_TAG="__std1080tmp__"
+VIDEO_EXTS="mp4 m4v mov mkv avi wmv flv f4v webm mpg mpeg mpe m2v m2ts mts ts vob 3gp 3g2 ogv asf rm rmvb divx dv mxf"
+
+# ---- options -----------------------------------------------------------------
+DRY_RUN=0; KEEP_ORIGINALS=0; ENCODER="vt"; ASSUME_YES=0; POSITIONAL=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run)         DRY_RUN=1 ;;
+    --keep-originals)  KEEP_ORIGINALS=1 ;;
+    --yes|-y)          ASSUME_YES=1 ;;
+    --encoder)         shift; ENCODER="$1" ;;
+    --size)            shift; TARGET_W="${1%%x*}"; TARGET_H="${1##*x}" ;;
+    --fps)             shift; TARGET_FPS="$1" ;;
+    -h|--help)         sed -n '2,33p' "$0"; exit 0 ;;
+    -*)                echo "Unknown option: $1"; exit 2 ;;
+    *)                 POSITIONAL+=("$1") ;;
+  esac
+  shift
+done
+[ ${#POSITIONAL[@]} -ge 1 ] && SRC_ROOT="${POSITIONAL[0]}"
+[ ${#POSITIONAL[@]} -ge 2 ] && LOG_DIR="${POSITIONAL[1]}"
+SRC_ROOT="${SRC_ROOT%/}"
+case "$ENCODER" in vt|x264) ;; *) echo "--encoder must be vt or x264"; exit 2 ;; esac
+
+# ---- validate the standard (whole numbers only; sizes must be even for 4:2:0)
+is_int() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+bad_param() { echo "Invalid setting: $1"; exit 2; }
+if ! { is_int "$TARGET_W" && is_int "$TARGET_H" && [ "$TARGET_W" -ge 16 ] && [ "$TARGET_H" -ge 16 ] \
+        && [ "$TARGET_W" -le 7680 ] && [ "$TARGET_H" -le 4320 ]; }; then
+  bad_param "size ${TARGET_W}x${TARGET_H} (use e.g. 1280x720)"
+fi
+if [ $((TARGET_W % 2)) -ne 0 ] || [ $((TARGET_H % 2)) -ne 0 ]; then
+  bad_param "size ${TARGET_W}x${TARGET_H} must use even numbers"
+fi
+if ! { is_int "$TARGET_FPS" && [ "$TARGET_FPS" -ge 1 ] && [ "$TARGET_FPS" -le 120 ]; }; then
+  bad_param "fps $TARGET_FPS (whole number 1-120)"
+fi
+case "$AUDIO_BITRATE" in [0-9]*k) is_int "${AUDIO_BITRATE%k}" || bad_param "audio bitrate $AUDIO_BITRATE" ;; *) bad_param "audio bitrate $AUDIO_BITRATE (e.g. 160k)" ;; esac
+if ! { is_int "$VBR_FACTOR_PCT" && [ "$VBR_FACTOR_PCT" -ge 10 ]; }; then
+  bad_param "bitrate factor $VBR_FACTOR_PCT %"
+fi
+if ! { is_int "$VBR_MIN_K" && is_int "$VBR_MAX_K" && [ "$VBR_MIN_K" -ge 100 ] && [ "$VBR_MAX_K" -ge "$VBR_MIN_K" ]; }; then
+  bad_param "bitrate range ${VBR_MIN_K}-${VBR_MAX_K} kb/s"
+fi
+if ! { is_int "$X264_CRF" && [ "$X264_CRF" -le 51 ]; }; then
+  bad_param "x264 CRF $X264_CRF (0-51)"
+fi
+STD_TAG="${TARGET_H}p${TARGET_FPS}"   # e.g. "720p30": suffix of --keep-originals outputs
+TMP_TAG="__std${TARGET_H}tmp__"
+
+# ---- machine-readable events for the app (STD_EVENTS=1): "@@KIND<TAB>field..."
+EVENTS="${STD_EVENTS:-0}"
+emit() { [ "$EVENTS" = 1 ] || return 0; local IFS=$'\t'; printf '@@%s\n' "$*"; }
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.homebrew/bin:$PATH"
+export LC_NUMERIC=C
+
+# ---- colours (only on a real terminal) -----------------------------------------
+if [ -t 1 ]; then
+  C_R=$'\033[31m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_B=$'\033[36m'; C_D=$'\033[2m'; C_BOLD=$'\033[1m'; C_0=$'\033[0m'
+else
+  C_R=""; C_G=""; C_Y=""; C_B=""; C_D=""; C_BOLD=""; C_0=""
+fi
+
+# ---- pre-flight ------------------------------------------------------------------
+for t in ffmpeg ffprobe awk find df stat; do
+  command -v "$t" >/dev/null 2>&1 || { echo "${C_R}Missing tool: $t  (install ffmpeg with: brew install ffmpeg)${C_0}"; exit 1; }
+done
+[ -d "$SRC_ROOT" ] || { echo "${C_R}Source folder not found: $SRC_ROOT  (is the SSD connected?)${C_0}"; exit 1; }
+mkdir -p "$LOG_DIR" || { echo "${C_R}Cannot create log folder: $LOG_DIR${C_0}"; exit 1; }
+if [ "$ENCODER" = "vt" ] && ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q h264_videotoolbox; then
+  echo "${C_Y}h264_videotoolbox not available - falling back to libx264${C_0}"; ENCODER="x264"
+fi
+
+# single-instance lock (two parallel runs on the same folder would collide)
+LOCK_DIR="$LOG_DIR/.standardize.lock"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  oldpid=$(cat "$LOCK_DIR/pid" 2>/dev/null)
+  if [ -n "$oldpid" ] && kill -0 "$oldpid" 2>/dev/null; then
+    echo "${C_R}Another run is already active (PID $oldpid). Stop it first, or wait until it finishes.${C_0}"; exit 1
+  fi
+  rm -rf "$LOCK_DIR"; mkdir "$LOCK_DIR" || { echo "Cannot create lock $LOCK_DIR"; exit 1; }
+fi
+echo $$ > "$LOCK_DIR/pid"
+# NOTE: no EXIT trap - bash 3.2 runs it in sub-shells too. Released explicitly at each exit.
+release_lock() { rm -rf "$LOCK_DIR"; }
+trap 'echo; echo "Stopped before converting anything."; emit DONE stopped; release_lock; exit 130' INT TERM HUP
+
+RUN_ID="$(date +%Y%m%d_%H%M%S)"
+LOG="$LOG_DIR/standardize_${RUN_ID}.log"
+CSV="$LOG_DIR/standardize_${RUN_ID}.csv"
+ERRLOG="$LOG_DIR/standardize_${RUN_ID}_ffmpeg-errors.log"
+FFERR="$(mktemp "${TMPDIR:-/tmp}/stdconv-err.XXXXXX")"
+RCFILE="$(mktemp "${TMPDIR:-/tmp}/stdconv-rc.XXXXXX")"
+PIDFILE="$(mktemp "${TMPDIR:-/tmp}/stdconv-pid.XXXXXX")"
+: > "$LOG"
+echo "time,status,source,output,src_codec,src_resolution,src_fps,src_duration_s,src_bytes,out_bytes,elapsed_s,speed_x,original_deleted,reason" > "$CSV"
+
+# ---- helpers ---------------------------------------------------------------------
+ts()   { date '+%Y-%m-%d %H:%M:%S'; }
+log()  { echo "[$(ts)] $*" >> "$LOG"; }
+say()  { log "$*"; echo "$*"; }
+csvq() { local s="${1//\"/\"\"}"; printf '"%s"' "$s"; }
+csv_row() { # status src out codec res fps dur sbytes obytes elapsed speed deleted reason
+  { printf '%s,%s,' "$(ts)" "$1"; csvq "$2"; printf ','; csvq "$3"; printf ',%s,%s,%s,%s,%s,%s,%s,%s,%s,' "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "${11}" "${12}"; csvq "${13}"; printf '\n'; } >> "$CSV"
+}
+fmt_hms() { local s=${1:-0}; [ "$s" -lt 0 ] 2>/dev/null && s=0
+  local d=$((s/86400)) h=$(((s%86400)/3600)) m=$(((s%3600)/60)) x=$((s%60))
+  if [ $d -gt 0 ]; then printf '%dd %02d:%02d:%02d' $d $h $m $x; else printf '%02d:%02d:%02d' $h $m $x; fi; }
+human() { awk -v b="${1:-0}" 'BEGIN{split("B KB MB GB TB",u," ");i=1;while(b>=1024&&i<5){b/=1024;i++};printf (i==1?"%d %s":"%.1f %s"),b,u[i]}'; }
+if [ "$(uname -s)" = "Darwin" ]; then
+  fsize() { stat -f %z "$1" 2>/dev/null || echo 0; }
+else
+  fsize() { stat -c %s "$1" 2>/dev/null || echo 0; }
+fi
+lc()    { echo "$1" | tr '[:upper:]' '[:lower:]'; }
+relp()  { echo "${1#"$SRC_ROOT"/}"; }
+
+# probe_file PATH -> sets P_* globals; returns 1 if no readable video stream
+probe_file() {
+  P_VCODEC=""; P_W=0; P_H=0; P_FPS=0; P_PIX=""; P_VBR=0; P_ROT=0; P_ACODEC=""; P_DUR=0; P_FBR=0
+  local out k v afr="" rfr=""
+  out=$(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=codec_name,width,height,avg_frame_rate,r_frame_rate,pix_fmt,bit_rate:stream_side_data=rotation:stream_tags=rotate \
+        -of default=nw=1 "$1" 2>/dev/null)
+  while IFS='=' read -r k v; do
+    case "$k" in
+      codec_name) P_VCODEC="$v" ;;
+      width)  P_W="$v" ;;
+      height) P_H="$v" ;;
+      avg_frame_rate) afr="$v" ;;
+      r_frame_rate)   rfr="$v" ;;
+      pix_fmt)  P_PIX="$v" ;;
+      bit_rate) [ "$v" != "N/A" ] && P_VBR="$v" ;;
+      rotation|TAG:rotate) [ -n "$v" ] && [ "$v" != "N/A" ] && P_ROT="${v%.*}" ;;
+    esac
+  done <<< "$out"
+  P_FPS=$(awk -v a="$afr" -v r="$rfr" 'function f(x,  p){split(x,p,"/"); if(p[2]+0==0) return 0; return p[1]/p[2]}
+          BEGIN{v=f(a); if(v<=0||v>240) v=f(r); printf "%.3f", v}')
+  P_ACODEC=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$1" 2>/dev/null | head -1)
+  out=$(ffprobe -v error -show_entries format=duration,bit_rate -of default=nw=1 "$1" 2>/dev/null)
+  while IFS='=' read -r k v; do
+    case "$k" in
+      duration) [ "$v" != "N/A" ] && P_DUR="$v" ;;
+      bit_rate) [ "$v" != "N/A" ] && P_FBR="$v" ;;
+    esac
+  done <<< "$out"
+  [ -n "$P_VCODEC" ] && [ "${P_W:-0}" -gt 0 ] 2>/dev/null
+}
+
+# yuvj420p is yuv420p with the "full range" colour flag set. The sampling is
+# identical; the hardware encoder preserves the flag, so it must be accepted,
+# otherwise such files are re-encoded on every run and always fail validation.
+pix_is_420_8bit() { case "$1" in yuv420p|yuvj420p) return 0 ;; *) return 1 ;; esac; }
+
+is_compliant() { # uses P_* and extension ($1)
+  [ "$(lc "$1")" = "mp4" ] || return 1
+  [ "$P_VCODEC" = "h264" ] && [ "$P_W" = "$TARGET_W" ] && [ "$P_H" = "$TARGET_H" ] || return 1
+  pix_is_420_8bit "$P_PIX" || return 1
+  case "$P_ROT" in 0|""|-0) ;; *) return 1 ;; esac
+  case "$P_ACODEC" in aac|"") ;; *) return 1 ;; esac
+  awk -v f="$P_FPS" -v t="$TARGET_FPS" 'BEGIN{exit !(f>t-0.01 && f<t+0.01)}'
+}
+
+# ---- collect files -----------------------------------------------------------------
+FIND_EXT=()
+for e in $VIDEO_EXTS; do
+  [ ${#FIND_EXT[@]} -gt 0 ] && FIND_EXT+=(-o)
+  FIND_EXT+=(-iname "*.$e")
+done
+
+echo
+echo "${C_BOLD}Video standardizer $SCRIPT_VERSION  ->  MP4 / H.264 / ${TARGET_W}x${TARGET_H} / ${TARGET_FPS} fps / AAC${C_0}"
+say  "Source : $SRC_ROOT"
+say  "Logs   : $LOG_DIR"
+say  "Mode   : encoder=$ENCODER  dry_run=$DRY_RUN  keep_originals=$KEEP_ORIGINALS"
+say  "Target : ${TARGET_W}x${TARGET_H} ${TARGET_FPS} fps, audio $AUDIO_BITRATE, video $( [ "$ENCODER" = vt ] && echo "${VBR_MIN_K}-${VBR_MAX_K} kb/s (${VBR_FACTOR_PCT}% of source)" || echo "CRF $X264_CRF")"
+emit START "$SCRIPT_VERSION" "$TARGET_W" "$TARGET_H" "$TARGET_FPS" "$ENCODER" "$DRY_RUN" "$KEEP_ORIGINALS" "$LOG_DIR" "$SRC_ROOT"
+echo
+
+# Remove temp files left by an interrupted earlier run of THIS script (never anything else)
+if [ $DRY_RUN -eq 0 ]; then
+  while IFS= read -r -d '' f; do
+    rm -f "$f" && say "Removed stale temp file from an interrupted run: $(relp "$f")"
+  done < <(find "$SRC_ROOT" -type f \( -name "*.${TMP_TAG}.mp4" -o -name "*.${LEGACY_TMP_TAG}.mp4" \) ! -name '._*' -print0 2>/dev/null)
+fi
+
+FILES=()
+while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
+  find "$SRC_ROOT" \( -type d -name '.*' ! -path "$SRC_ROOT" -prune \) -o \
+       \( -type f \( "${FIND_EXT[@]}" \) ! -name '._*' ! -name "*.${TMP_TAG}.mp4" ! -name "*.${LEGACY_TMP_TAG}.mp4" ! -name '*__standardizing__*' -print0 \) 2>/dev/null | sort -z)
+
+ORPHANS=()
+while IFS= read -r -d '' f; do ORPHANS+=("$f"); done < <(find "$SRC_ROOT" -type f -name '*__standardizing__*' ! -name '._*' -print0 2>/dev/null)
+
+TOTAL=${#FILES[@]}
+if [ "$TOTAL" -eq 0 ]; then say "No video files found."; emit DONE empty; release_lock; exit 0; fi
+
+# ---- scan (probe every file once) ----------------------------------------------------
+ACTION=(); DUR=(); INFO=(); VBK=(); HASAUD=(); DURF=()
+N_CONVERT=0; N_SKIP=0; N_BROKEN=0; CONVERT_MEDIA_S=0; CONVERT_BYTES=0
+i=0
+for f in "${FILES[@]}"; do
+  i=$((i+1))
+  [ -t 1 ] && printf '\r\033[KScanning %d/%d  %s' "$i" "$TOTAL" "$(relp "$f" | cut -c1-70)"
+  emit SCAN "$i" "$TOTAL" "$(relp "$f")"
+  ext="${f##*.}"
+  if ! probe_file "$f"; then
+    ACTION[$i]="BROKEN"; DUR[$i]=0; DURF[$i]=0; INFO[$i]="unreadable (no decodable video stream)"; N_BROKEN=$((N_BROKEN+1)); continue
+  fi
+  d=$(awk -v d="$P_DUR" 'BEGIN{printf "%d", d+0.5}')
+  DUR[$i]=$d; DURF[$i]="$P_DUR"
+  [ -n "$P_ACODEC" ] && HASAUD[$i]=1 || HASAUD[$i]=0
+  INFO[$i]="${P_VCODEC}/${P_ACODEC:-noaudio},${P_W}x${P_H},${P_FPS}"
+  # video bitrate for the encoder (kb/s)
+  vk=$(( ${P_VBR:-0} / 1000 ))
+  [ "$vk" -le 0 ] && vk=$(( ${P_FBR:-0} / 1000 - 160 ))
+  [ "$vk" -le 0 ] && vk=4000
+  vk=$(( vk * VBR_FACTOR_PCT / 100 ))
+  [ "$vk" -lt "$VBR_MIN_K" ] && vk=$VBR_MIN_K
+  [ "$vk" -gt "$VBR_MAX_K" ] && vk=$VBR_MAX_K
+  VBK[$i]=$vk
+  base="${f%.*}"
+  if is_compliant "$ext"; then
+    ACTION[$i]="SKIP"; N_SKIP=$((N_SKIP+1))
+  elif [ $KEEP_ORIGINALS -eq 1 ] && [ -e "${base}_${STD_TAG}.mp4" ]; then
+    ACTION[$i]="SKIP"; N_SKIP=$((N_SKIP+1)); INFO[$i]="${INFO[$i]} (standardized copy exists)"
+  else
+    ACTION[$i]="CONVERT"; N_CONVERT=$((N_CONVERT+1))
+    CONVERT_MEDIA_S=$((CONVERT_MEDIA_S + d)); CONVERT_BYTES=$((CONVERT_BYTES + $(fsize "$f")))
+  fi
+done
+[ -t 1 ] && printf '\r\033[K'
+
+# ---- plan -----------------------------------------------------------------------------
+[ "$ENCODER" = "vt" ] && EST_SPEED=9 || EST_SPEED=2
+EST_S=$(( CONVERT_MEDIA_S / EST_SPEED ))
+echo "${C_BOLD}Plan${C_0}"
+say "  Video files found      : $TOTAL"
+say "  To convert             : $N_CONVERT  ($(fmt_hms $CONVERT_MEDIA_S) of video, $(human $CONVERT_BYTES))"
+say "  Already compliant/skip : $N_SKIP"
+say "  Unreadable (kept as-is): $N_BROKEN"
+say "  Rough time estimate    : $(fmt_hms $EST_S)  (assumes ~${EST_SPEED}x real time; refined live)"
+if [ $KEEP_ORIGINALS -eq 1 ]; then say "  Originals              : KEPT (outputs named *_${STD_TAG}.mp4)"
+else say "  Originals              : ${C_Y}DELETED after each output passes validation${C_0}"; fi
+emit PLAN "$TOTAL" "$N_CONVERT" "$N_SKIP" "$N_BROKEN" "$CONVERT_MEDIA_S" "$CONVERT_BYTES" "$EST_S"
+if [ $N_BROKEN -gt 0 ]; then
+  echo "  ${C_Y}Unreadable files (will not be touched):${C_0}"
+  for ((k=1;k<=TOTAL;k++)); do [ "${ACTION[$k]}" = "BROKEN" ] && say "    - $(relp "${FILES[$((k-1))]}")" && emit BROKEN "$(relp "${FILES[$((k-1))]}")"; done
+fi
+if [ ${#ORPHANS[@]} -gt 0 ]; then
+  echo "  ${C_Y}Leftover temp files from an OLDER script (ignored, not deleted - review manually):${C_0}"
+  for o in "${ORPHANS[@]}"; do say "    - $(relp "$o")  ($(human "$(fsize "$o")"))"; done
+fi
+echo
+
+if [ $DRY_RUN -eq 1 ]; then
+  for ((k=1;k<=TOTAL;k++)); do
+    f="${FILES[$((k-1))]}"
+    csv_row "DRYRUN_${ACTION[$k]}" "$f" "" "${INFO[$k]%%,*}" "$(echo "${INFO[$k]}" | cut -d, -f2)" "$(echo "${INFO[$k]}" | cut -d, -f3)" "${DUR[$k]}" "$(fsize "$f")" "" "" "" "no" ""
+  done
+  say "Dry run finished - nothing was changed. Plan saved to: $CSV"
+  emit DONE dryrun "$LOG" "$CSV"
+  release_lock; exit 0
+fi
+if [ $N_CONVERT -eq 0 ]; then say "Nothing to convert - all videos already match the standard."; emit DONE nothing "$LOG" "$CSV"; release_lock; exit 0; fi
+
+if [ $ASSUME_YES -eq 0 ]; then
+  printf '%s' "${C_BOLD}Type YES to start: ${C_0}"
+  read -r answer
+  [ "$answer" = "YES" ] || { say "Cancelled by user."; emit DONE cancelled; release_lock; exit 0; }
+fi
+
+# keep the Mac awake while this script runs
+command -v caffeinate >/dev/null 2>&1 && caffeinate -dims -w $$ >/dev/null 2>&1 &
+
+# ---- interruption handling ------------------------------------------------------------
+CUR_TMP=""
+N_OK=0; N_FAIL=0; BYTES_IN=0; BYTES_OUT=0
+RUN_START=$(date +%s); DONE_MEDIA_S=0; IDX=0
+summary() {
+  local el=$(( $(date +%s) - RUN_START ))
+  echo
+  echo "${C_BOLD}Summary${C_0}"
+  say "  Converted OK : $N_OK"
+  say "  Failed (originals kept): $N_FAIL"
+  say "  Skipped (already standard): $N_SKIP   Unreadable: $N_BROKEN"
+  say "  Size of converted originals: $(human $BYTES_IN)  ->  new files: $(human $BYTES_OUT)"
+  say "  Elapsed: $(fmt_hms $el)"
+  say "  Log : $LOG"
+  say "  CSV : $CSV"
+  [ -s "$ERRLOG" ] && say "  ffmpeg errors: $ERRLOG"
+  emit SUMMARY "$N_OK" "$N_FAIL" "$N_SKIP" "$N_BROKEN" "$BYTES_IN" "$BYTES_OUT" "$el" "$LOG" "$CSV" "$( [ -s "$ERRLOG" ] && echo "$ERRLOG")"
+}
+# shellcheck disable=SC2317,SC2329  # invoked only via the trap below; not dead code
+on_interrupt() {
+  trap - INT TERM HUP
+  echo
+  if [ -n "$CUR_TMP" ]; then
+    ffpid=$(cat "$PIDFILE" 2>/dev/null)          # stop the running ffmpeg (by PID, not by name)
+    if [ -n "$ffpid" ]; then
+      kill -TERM "$ffpid" 2>/dev/null
+      for _ in 1 2 3 4 5; do kill -0 "$ffpid" 2>/dev/null || break; sleep 1; done
+      kill -KILL "$ffpid" 2>/dev/null
+    fi
+    rm -f "$CUR_TMP" && log "Removed partial temp file $CUR_TMP"
+  fi
+  say "${C_Y}Interrupted. The file in progress was left untouched (original kept). Re-run the script to continue.${C_0}"
+  summary; emit DONE stopped "$LOG" "$CSV"; rm -f "$FFERR" "$RCFILE" "$PIDFILE"; release_lock; exit 130
+}
+trap on_interrupt INT TERM HUP
+
+# live progress line (reads ffmpeg -progress output)
+progress_reader() { # $1 = file duration seconds (float)
+  local key val t_us=0 spd="0"
+  while IFS='=' read -r key val; do
+    case "$key" in
+      out_time_us) [ "$val" != "N/A" ] && t_us="$val" ;;
+      speed) spd="${val%x}"; spd="${spd// /}"; [ "$spd" = "N/A" ] && spd=0 ;;
+      progress)
+        awk -v pos_us="$t_us" -v dur="$1" -v spd="$spd" -v done="$DONE_MEDIA_S" -v total="$CONVERT_MEDIA_S" \
+            -v wall="$(( $(date +%s) - RUN_START ))" -v idx="$IDX" -v n="$N_CONVERT" -v G="$C_G" -v Z="$C_0" -v D="$C_D" -v ev="$EVENTS" '
+          function hms(s,  d,h,m){ if(s<0)s=0; s=int(s); d=int(s/86400); h=int((s%86400)/3600); m=int((s%3600)/60);
+                                   return (d>0? sprintf("%dd %02d:%02d:%02d",d,h,m,s%60) : sprintf("%02d:%02d:%02d",h,m,s%60)) }
+          BEGIN{
+            pos=pos_us/1000000; if(dur<=0) dur=1; p=pos/dur; if(p>1)p=1; if(p<0)p=0
+            w=24; fill=int(p*w); bar=""; for(i=0;i<w;i++) bar=bar (i<fill?"#":"-")
+            feta=(spd>0)? (dur-pos)/spd : 0
+            gdone=done+pos; gp=(total>0)? gdone/total*100 : 0
+            rate=(wall>60 && gdone>0)? gdone/wall : spd
+            geta=(rate>0)? (total-gdone)/rate : 0
+            if (ev==1) printf "@@PROG\t%.2f\t%d\t%d\t%.2f\t%.3f\t%d\t%d\n", p*100, pos, dur, spd, gp, geta, feta
+            else printf "\r\033[K  %s[%s]%s %5.1f%%  %s/%s  %4.1fx  file ETA %s  %s| all %d/%d %.1f%% ETA %s%s",
+                   G,bar,Z,p*100,hms(pos),hms(dur),spd,hms(feta),D,idx,n,gp,hms(geta),Z
+            fflush()
+          }'
+        ;;
+    esac
+  done
+}
+
+# ---- main loop ------------------------------------------------------------------------
+for ((k=1;k<=TOTAL;k++)); do
+  [ "${ACTION[$k]}" = "CONVERT" ] || continue
+  src="${FILES[$((k-1))]}"
+  IDX=$((IDX+1))
+  if [ ! -d "$SRC_ROOT" ]; then say "${C_R}Source folder disappeared (drive disconnected?). Stopping.${C_0}"; break; fi
+  if [ ! -f "$src" ]; then log "Vanished before processing: $src"; DONE_MEDIA_S=$((DONE_MEDIA_S + DUR[$k])); continue; fi
+
+  dir="$(dirname "$src")"; name="$(basename "$src")"; base="${name%.*}"; ext="${name##*.}"
+  src_bytes=$(fsize "$src"); vk=${VBK[$k]}
+  if [ $KEEP_ORIGINALS -eq 1 ]; then
+    target="$dir/${base}_${STD_TAG}.mp4"
+    # same-stem sources (clip.mov + clip.mkv) must not share one target
+    if [ -e "$target" ]; then n=2
+      while [ -e "$target" ]; do target="$dir/${base}_${STD_TAG}_$n.mp4"; n=$((n+1)); done; fi
+  elif [ "$(lc "$ext")" = "mp4" ]; then
+    target="$src"
+  else
+    target="$dir/$base.mp4"
+    if [ -e "$target" ]; then target="$dir/${base}_${STD_TAG}.mp4"; n=2
+      while [ -e "$target" ]; do target="$dir/${base}_${STD_TAG}_$n.mp4"; n=$((n+1)); done; fi
+  fi
+  tmp="$dir/$base.$TMP_TAG.mp4"
+
+  codec_res="${INFO[$k]}"
+  echo
+  echo "${C_BOLD}[$IDX/$N_CONVERT]${C_0} ${C_B}$(relp "$src")${C_0}"
+  echo "  ${C_D}${codec_res//,/  }  $(fmt_hms "${DUR[$k]}")  $(human "$src_bytes")  ->  ${TARGET_W}x${TARGET_H} ${TARGET_FPS}fps h264 $( [ "$ENCODER" = vt ] && echo "@ ${vk}k (hw)" || echo "crf $X264_CRF (x264)")${C_0}"
+  log "START [$IDX/$N_CONVERT] $src | $codec_res | dur=${DUR[$k]}s | ${src_bytes}B | target=$target"
+  emit FILE "$IDX" "$N_CONVERT" "${DUR[$k]}" "$src_bytes" "$codec_res" "$(relp "$src")"
+
+  # free-space guard
+  avail_kb=$(df -Pk "$dir" | awk 'NR==2{print $4}')
+  need_kb=$(( DUR[$k] * (vk + 200) * 13 / 80 + FREE_SPACE_RESERVE_MB * 1024 ))
+  if [ "${avail_kb:-0}" -lt "$need_kb" ]; then
+    echo "  ${C_R}SKIPPED - not enough free space ($(human $((avail_kb*1024))) free)${C_0}"
+    log "FAIL nospace $src avail_kb=$avail_kb need_kb=$need_kb"
+    csv_row "FAILED_NOSPACE" "$src" "" "${codec_res%%,*}" "$(echo "$codec_res"|cut -d, -f2)" "$(echo "$codec_res"|cut -d, -f3)" "${DUR[$k]}" "$src_bytes" "" "" "" "no" "free space below requirement"
+    emit RESULT "$IDX" FAILED_NOSPACE "$src_bytes" 0 0 0 no "$(relp "$src")" "free space below requirement"
+    N_FAIL=$((N_FAIL+1)); DONE_MEDIA_S=$((DONE_MEDIA_S + DUR[$k])); continue
+  fi
+
+  VF="scale=w=${TARGET_W}:h=${TARGET_H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${TARGET_W}:${TARGET_H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${TARGET_FPS},format=yuv420p"
+  if [ "$ENCODER" = "vt" ]; then
+    VOPTS=(-c:v h264_videotoolbox -allow_sw 1 -profile:v high -b:v "${vk}k" -maxrate "$((vk*3/2))k" -bufsize "$((vk*2))k")
+  else
+    VOPTS=(-c:v libx264 -preset medium -crf "$X264_CRF" -profile:v high -level:v 4.1 -maxrate "$((VBR_MAX_K*3/2))k" -bufsize "$((VBR_MAX_K*2))k")
+  fi
+
+  CUR_TMP="$tmp"; : > "$FFERR"; echo 1 > "$RCFILE"
+  t0=$(date +%s)
+  # runs in the background + wait, so Ctrl+C / closing the window is handled immediately
+  : > "$PIDFILE"
+  { ffmpeg -nostdin -hide_banner -v error -y -i "$src" \
+      -map 0:v:0 -map '0:a:0?' -map_metadata 0 -map_chapters -1 -sn -dn \
+      -vf "$VF" -fps_mode cfr "${VOPTS[@]}" -g $((TARGET_FPS*2)) -tag:v avc1 \
+      -c:a aac -b:a "$AUDIO_BITRATE" -ac 2 -ar 48000 -af "aresample=async=1" \
+      -max_muxing_queue_size 4096 -movflags +faststart \
+      -progress pipe:1 -nostats "$tmp" 2>"$FFERR" &
+    echo $! > "$PIDFILE"; wait $!
+    echo $? > "$RCFILE"; } | progress_reader "${DURF[$k]}" &
+  wait $!
+  rc=$(cat "$RCFILE" 2>/dev/null); rc=${rc:-1}
+  el=$(( $(date +%s) - t0 )); [ $el -lt 1 ] && el=1
+  echo
+  speed=$(awk -v d="${DUR[$k]}" -v e="$el" 'BEGIN{printf "%.1f", d/e}')
+
+  reason=""
+  if [ "$rc" -ne 0 ] || [ ! -s "$tmp" ]; then
+    reason="ffmpeg exit code $rc: $(tail -3 "$FFERR" | tr '\n' ' ' | cut -c1-300)"
+    status="FAILED_ENCODE"
+  else
+    # ---- validation ----
+    status="FAILED_VALIDATION"
+    if ! probe_file "$tmp"; then reason="output unreadable"
+    elif [ "$P_VCODEC" != "h264" ]; then reason="output codec $P_VCODEC"
+    elif [ "$P_W" != "$TARGET_W" ] || [ "$P_H" != "$TARGET_H" ]; then reason="output size ${P_W}x${P_H}"
+    elif ! awk -v f="$P_FPS" -v t="$TARGET_FPS" 'BEGIN{exit !(f>t-0.05 && f<t+0.05)}'; then reason="output fps $P_FPS"
+    elif ! pix_is_420_8bit "$P_PIX"; then reason="output pix_fmt $P_PIX"
+    elif [ "${HASAUD[$k]}" = "1" ] && [ "$P_ACODEC" != "aac" ]; then reason="audio missing in output"
+    elif ! awk -v a="${DURF[$k]}" -v b="$P_DUR" 'BEGIN{ if(a<=0) exit !(b>1); d=a-b; if(d<0)d=-d; tol=a*0.01; if(tol<2)tol=2; exit !(d<=tol)}'; then
+      reason="duration mismatch: source ${DURF[$k]}s vs output ${P_DUR}s"
+    else
+      if ! tailerr=$(ffmpeg -nostdin -hide_banner -v error -sseof -10 -i "$tmp" -f null - 2>&1) || [ -n "$tailerr" ]; then
+        tailerr=$(printf '%s' "$tailerr" | head -3)
+        reason="end of output does not decode cleanly: $tailerr"
+      else status="OK"; fi
+    fi
+  fi
+
+  out_bytes=$(fsize "$tmp")
+  if [ "$status" = "OK" ]; then
+    touch -r "$src" "$tmp" 2>/dev/null
+    deleted="no"
+    if [ "$target" = "$src" ]; then
+      if mv -f "$tmp" "$src"; then deleted="replaced"; else status="FAILED_REPLACE"; reason="could not replace original"; fi
+    else
+      if mv "$tmp" "$target" && [ -s "$target" ]; then
+        if [ $KEEP_ORIGINALS -eq 0 ]; then
+          rm -f "$src" && deleted="yes"
+          rm -f "$dir/._$name" 2>/dev/null
+        fi
+      else status="FAILED_REPLACE"; reason="could not move output into place"; fi
+    fi
+  fi
+  CUR_TMP=""
+
+  cr1="${codec_res%%,*}"; cr2="$(echo "$codec_res"|cut -d, -f2)"; cr3="$(echo "$codec_res"|cut -d, -f3)"
+  if [ "$status" = "OK" ]; then
+    N_OK=$((N_OK+1)); BYTES_IN=$((BYTES_IN + src_bytes)); BYTES_OUT=$((BYTES_OUT + out_bytes))
+    echo "  ${C_G}OK${C_0}  $(human "$src_bytes") -> $(human "$out_bytes")  in $(fmt_hms "$el") (${speed}x)  original: $deleted  -> $(relp "$target")"
+    log "OK $src -> $target | ${out_bytes}B | ${el}s | original=$deleted"
+    csv_row "CONVERTED" "$src" "$target" "$cr1" "$cr2" "$cr3" "${DUR[$k]}" "$src_bytes" "$out_bytes" "$el" "$speed" "$deleted" ""
+    emit RESULT "$IDX" CONVERTED "$src_bytes" "$out_bytes" "$el" "$speed" "$deleted" "$(relp "$target")" ""
+  else
+    rm -f "$tmp"
+    N_FAIL=$((N_FAIL+1))
+    echo "  ${C_R}FAILED${C_0} ($status) - original kept. $reason"
+    log "$status $src | $reason"
+    { echo "===== [$(ts)] $status  $src"; echo "reason: $reason"; cat "$FFERR"; echo; } >> "$ERRLOG"
+    csv_row "$status" "$src" "" "$cr1" "$cr2" "$cr3" "${DUR[$k]}" "$src_bytes" "" "$el" "$speed" "no" "$reason"
+    emit RESULT "$IDX" "$status" "$src_bytes" 0 "$el" "$speed" no "$(relp "$src")" "$(printf '%s' "$reason" | tr '\t\n' '  ')"
+  fi
+  DONE_MEDIA_S=$((DONE_MEDIA_S + DUR[$k]))
+done
+
+# record skipped / broken files in the CSV as well
+for ((k=1;k<=TOTAL;k++)); do
+  f="${FILES[$((k-1))]}"
+  case "${ACTION[$k]}" in
+    SKIP)   csv_row "SKIPPED_COMPLIANT" "$f" "$f" "" "" "" "${DUR[$k]}" "$(fsize "$f")" "" "" "" "no" "${INFO[$k]}" ;;
+    BROKEN) csv_row "FAILED_UNREADABLE" "$f" "" "" "" "" "" "$(fsize "$f")" "" "" "" "no" "${INFO[$k]}" ;;
+  esac
+done
+
+trap - INT TERM HUP
+summary
+rm -f "$FFERR" "$RCFILE" "$PIDFILE"
+emit DONE complete "$LOG" "$CSV"
+release_lock
+# non-zero exit when any conversion failed, so --yes automation can detect it
+if [ "$N_FAIL" -gt 0 ]; then exit 1; fi
+exit 0
