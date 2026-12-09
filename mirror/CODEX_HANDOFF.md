@@ -74,8 +74,8 @@ macOS resolves these as:
     role, files, videos, bytes, size, per-mirror outcome; the counts always
     exclude Apple metadata sidecars. Next number = highest found on the source
     or on a target mounted for this run + 1 (unmounted targets, e.g. stale
-    folders under /Volumes, are never consulted). Never on dry run, failure or
-    `VERSION_RECORDS=0`. Write failures only warn.
+    folders under /Volumes, are never consulted). Never on dry run, failure,
+    an append (`APPEND_FROM`) or `VERSION_RECORDS=0`. Write failures only warn.
 28. Output hides directory attribute-only lines (and any sidecar deletion
     rsync still lists; both stay in the scan file, so counts stay exact) and
     prints how many were hidden. The startup delay applies only to
@@ -101,7 +101,8 @@ macOS resolves these as:
     `mirror_external_drives.command` with `MIRROR_SELECTED=1 ASK_SOURCE=0
     STARTUP_DELAY_SEC=0 PAUSE_AT_END=0 SHOW_PROGRESS=0`, the chosen
     `SOURCE/TARGET1/TARGET2_VOLUME_NAME`, one `*_SUBFOLDER` for all three,
-    `DRYRUN`, `MAX_DELETE` and `LOG_DIR=~/Library/Logs/Drive Mirror`. "No
+    `DRYRUN`, `MAX_DELETE` (`0` in append mode), `APPEND_FROM` (always set,
+    empty for a mirror) and `LOG_DIR=~/Library/Logs/Drive Mirror`. "No
     second target" is passed as the volume name `(none)`, which the script
     reports as not mounted and skips. Stop sends SIGTERM to the script and
     to every descendant (rsync runs under the pty wrapper), so the EXIT trap
@@ -121,6 +122,16 @@ macOS resolves these as:
     wrappers. CI greps the sources (comments excluded) for the forbidden
     wrappers; `build_app.sh` prefers Xcode's toolchain when one is installed
     and explains the error otherwise.
+34. `APPEND_FROM=<absolute folder>` is an append, not a mirror: rsync `-a
+    --ignore-existing` with no delete option and no `--max-delete`; no
+    sidecar purge, no version record, no `MIN_SOURCE_ITEMS` check, no source
+    mount check. Never overwrite or delete on a target: a scratch probe must
+    show that the rsync leaves an existing file alone, and a target where a
+    source folder or link meets a non-folder (or any existing path, for a
+    link) is refused before rsync runs, because openrsync's
+    `--ignore-existing` covers regular files only. A target folder inside
+    the source, or a source resolving to `/`, is refused. Verification checks
+    that every source file is a file on the target.
 
 ## Output contract with the app
 

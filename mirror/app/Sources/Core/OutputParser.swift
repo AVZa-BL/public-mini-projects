@@ -47,7 +47,9 @@ struct OutputParser {
             if let parts = splitLabel(rest), parts.rest.hasPrefix("mirror ") || parts.rest.hasPrefix("append ") {
                 return .targetOutcome(label: parts.label, outcome: .failed, text: line)
             }
-            if rest.hasPrefix("All attempted target mirrors failed") { return .summary(.failure, line) }
+            if rest.hasPrefix("All attempted target mirrors failed") || rest.hasPrefix("All attempted target appends failed") {
+                return .summary(.failure, line)
+            }
             return .error(rest)
         }
         if let rest = strip("PROGRESS: ", from: line) {
@@ -135,7 +137,9 @@ struct OutputParser {
         // Indented continuation lines list paths under a warning; they are not
         // warnings of their own.
         if rest.hasPrefix(" ") { return .other(line) }
-        if rest.hasPrefix("Mirror completed with warnings") { return .summary(.completedWithWarnings, line) }
+        if rest.hasPrefix("Mirror completed with warnings") || rest.hasPrefix("Append completed with warnings") {
+            return .summary(.completedWithWarnings, line)
+        }
         if rest.contains("source entr(y/ies) cannot be opened"), let count = firstInt(in: rest) {
             return .unreadableSource(count: count)
         }

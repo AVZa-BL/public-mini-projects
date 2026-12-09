@@ -49,9 +49,11 @@ PROGRESS_STATE_FILE=""
 APPEND_FROM=${APPEND_FROM:-}
 if [ -n "$APPEND_FROM" ]; then
   JOB=append
+  JOB_TITLE=Append
   JOB_HEADING=Appending
 else
   JOB=mirror
+  JOB_TITLE=Mirror
   JOB_HEADING=Mirroring
 fi
 
@@ -113,6 +115,12 @@ strip_trailing_slashes() {   # result in REPLY
   while [ "${REPLY%/}" != "$REPLY" ]; do
     REPLY=${REPLY%/}
   done
+}
+
+# The folder with links resolved, and one leading slash (bash's pwd keeps "//x" as "//x"). Result in REPLY.
+physical_dir() {
+  REPLY=$(CDPATH='' cd -P -- "$1" && pwd) || return 1
+  REPLY=/${REPLY#"${REPLY%%[!/]*}"}
 }
 
 validate_subfolder() {
@@ -287,17 +295,15 @@ if [ -n "$APPEND_FROM" ]; then
   [ -n "$REPLY" ] || fail "APPEND_FROM may not be the root folder /."
   source_dir=$REPLY
   [ -d "$source_dir" ] || fail "Source folder does not exist: $source_dir"
-  # Appending a folder into one inside it would copy the target into itself; the reverse is a mistyped folder.
-  # Compared after resolving links, so two spellings of one folder count as the same.
-  source_real=$(CDPATH='' cd -P -- "$source_dir" && pwd) || fail "Cannot open the source folder: $source_dir"
+  # Appending a folder into a folder inside it would copy the target into itself until the drive is full.
+  # Compared after resolving links (/Volumes/Macintosh HD is a link to /), so every spelling of a folder counts.
+  physical_dir "$source_dir" || fail "Cannot open the source folder: $source_dir"
+  source_real=$REPLY
+  [ "$source_real" != / ] || fail "The source folder $source_dir is the whole startup disk (/)."
   for target_dir in "$target1_dir" "$target2_dir"; do
-    [ -d "$target_dir" ] || continue
-    target_real=$(CDPATH='' cd -P -- "$target_dir" && pwd) || continue
-    case "$target_real/" in
+    physical_dir "$target_dir" 2>/dev/null || continue
+    case "$REPLY/" in
       "$source_real/"*) fail "The target folder $target_dir is inside the source folder $source_dir." ;;
-    esac
-    case "$source_real/" in
-      "$target_real/"*) fail "The source folder $source_dir is inside the target folder $target_dir." ;;
     esac
   done
   echo "INFO: Append mode: copying from $source_dir only the files and folders that each target folder does not have yet; nothing on a target is overwritten or deleted."
@@ -951,6 +957,24 @@ count_regular_files() {
   fi
 }
 
+# Apple's openrsync and rsync 2.6.9 apply --ignore-existing to regular files only: a source folder or link
+# REPLACES a target file (or link) of the same name. Lists those target-relative paths, so that such a target is
+# refused before rsync runs. (A target folder where the source has a file is skipped by every rsync.)
+append_conflicts() {
+  local destination=$1 path rel
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    rel=${path#"$source_dir"/}
+    if [ -L "$path" ]; then
+      if [ -e "$destination/$rel" ] || [ -L "$destination/$rel" ]; then printf '%s\n' "$rel"; fi
+    elif [ -L "$destination/$rel" ] || { [ -e "$destination/$rel" ] && [ ! -d "$destination/$rel" ]; }; then
+      printf '%s\n' "$rel"
+    fi
+  done <<SOURCE_LIST
+$(find "$source_dir" -mindepth 1 \( -type d -o -type l \) 2>/dev/null)
+SOURCE_LIST
+}
+
 # After an append the target holds more than the source, so counts say nothing: instead every source file must
 # now be a file on the target (a folder in its way is kept, and reported here). A file the source lists but
 # cannot open (see scan_unreadable_entries) is not copied.
@@ -1034,6 +1058,18 @@ mirror_target() {
     return
   fi
   echo "--- $JOB_HEADING to $label: $destination ---"
+  if [ -n "$APPEND_FROM" ]; then
+    local conflicts
+    conflicts=$(append_conflicts "$destination")
+    if [ -n "$conflicts" ]; then
+      echo "WARNING: $label has $(printf '%s\n' "$conflicts" | wc -l | tr -d ' ') path(s) where the source has a folder or a link of the same name, which rsync would replace:"
+      printf '%s\n' "$conflicts" | sed 's/^/WARNING:   /'
+      echo "ERROR: $label append refused: rename or move those paths (on the target or in the source folder), then append again; the target was not changed."
+      failed=$((failed + 1))
+      set_result "$label" failed
+      return
+    fi
+  fi
   while [ "$attempt" -le "$max_attempts" ]; do
     rsync_status=0
     run_rsync_attempt "$label" "$destination" || rsync_status=$?
@@ -1087,17 +1123,17 @@ mirror_target "TARGET2" "$target2_volume" "$target2_dir"
 echo "Drive Mirror finished at $(date '+%Y-%m-%d %H:%M:%S')"
 [ "$attempted" -gt 0 ] || fail "No configured target volume is mounted."
 if [ "$succeeded" -eq 0 ]; then
-  fail "All attempted target mirrors failed ($failed of $attempted)."
+  fail "All attempted target ${JOB}s failed ($failed of $attempted)."
 fi
 # An append is not a mirror: the target holds more than the source, so no version is recorded.
 if [ "$VERSION_RECORDS" = "1" ] && [ "$DRYRUN" = "0" ] && [ -z "$APPEND_FROM" ]; then
   record_mirror_version
 fi
 if [ "$failed" -gt 0 ]; then
-  echo "WARNING: Mirror completed with warnings: $succeeded succeeded ($partial with skipped files), $failed failed."
+  echo "WARNING: $JOB_TITLE completed with warnings: $succeeded succeeded ($partial with skipped files), $failed failed."
 elif [ "$partial" -gt 0 ]; then
-  echo "SUCCESS (with warnings): All $succeeded attempted target mirror(s) completed; $partial of them skipped unreadable source file(s) ($source_unreadable_count listed before the transfer)."
+  echo "SUCCESS (with warnings): All $succeeded attempted target $JOB(s) completed; $partial of them skipped unreadable source file(s) ($source_unreadable_count listed before the transfer)."
 else
-  echo "SUCCESS: All $succeeded attempted target mirror(s) completed."
+  echo "SUCCESS: All $succeeded attempted target $JOB(s) completed."
 fi
 exit 0

@@ -161,7 +161,9 @@ let appendLines: [(String, MirrorEvent)] = [
     ("ERROR: TARGET1 append failed after 3 attempt(s); last rsync status was 12.", .targetOutcome(label: "TARGET1", outcome: .failed, text: "ERROR: TARGET1 append failed after 3 attempt(s); last rsync status was 12.")),
     ("INFO: TARGET1 verification: all 5 source file(s) are on the target.", .verification(label: "TARGET1", matched: true, text: "verification: all 5 source file(s) are on the target.")),
     ("WARNING: TARGET1 verification: 1 of 5 source file(s) are not on the target, for example 'a'. See the rsync messages above.", .verification(label: "TARGET1", matched: false, text: "verification: 1 of 5 source file(s) are not on the target, for example 'a'. See the rsync messages above.")),
-    ("ERROR: The target folder /Volumes/AZ/34 is inside the source folder /Volumes/AZ.", .error("The target folder /Volumes/AZ/34 is inside the source folder /Volumes/AZ.")),
+    ("ERROR: TARGET1 append refused: rename or move those paths, then append again; the target was not changed.", .targetOutcome(label: "TARGET1", outcome: .failed, text: "ERROR: TARGET1 append refused: rename or move those paths, then append again; the target was not changed.")),
+    ("WARNING: Append completed with warnings: 1 succeeded (0 with skipped files), 1 failed.", .summary(.completedWithWarnings, "WARNING: Append completed with warnings: 1 succeeded (0 with skipped files), 1 failed.")),
+    ("ERROR: All attempted target appends failed (1 of 1).", .summary(.failure, "ERROR: All attempted target appends failed (1 of 1).")),
 ]
 for (line, event) in appendLines {
     check(parser.parse(line) == event, "append line \(line): \(parser.parse(line))")

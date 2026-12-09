@@ -219,14 +219,19 @@ DRYRUN=1 APPEND_FROM="$HOME/Movies/new clips" ./mirror_external_drives.command  
 APPEND_FROM="$HOME/Movies/new clips" ./mirror_external_drives.command
 ```
 
-Before anything else, the script checks in a scratch folder that this rsync
-really leaves an existing file alone with `--ignore-existing`, and refuses to
-run otherwise. It also refuses a source folder and a target folder that
-contain each other. After each target it checks that every source file now
-exists there (`verification: all <n> source file(s) are on the target`). A
-target path in the way, a folder where the source has a file or a file where
-the source has a folder, is kept, and the source files that could not be
-added because of it are reported in that check.
+Before any target is changed, the script checks in a scratch folder that this
+rsync really leaves an existing file alone with `--ignore-existing`, and
+refuses to run otherwise. It also refuses a target folder inside the source
+folder, and a source that is the whole startup disk. Apple's `openrsync` (and
+rsync 2.6.9) apply `--ignore-existing` to files only: a source *folder* or
+*link* would replace a target file of the same name. So a target that has
+such a file is refused before rsync runs, with the paths listed; rename or
+move them and append again. A target folder where the source has a file is
+kept by every rsync. After each target the script checks that every source
+file is now a file there (`verification: all <n> source file(s) are on the
+target`) and names the ones that are not. Existing folders are never
+replaced, but `rsync -a` still gives them the source folder's modification
+date (and, on APFS or HFS+ drives, its permissions).
 
 ## Version records
 

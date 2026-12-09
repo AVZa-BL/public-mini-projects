@@ -124,7 +124,7 @@ struct ContentView: View {
                     }
                     GridRow {
                         Text("Target 2")
-                        volumePicker(selection: $settings.target2Name, placeholder: "None (mirror to one drive only)")
+                        volumePicker(selection: $settings.target2Name, placeholder: "None (one target drive only)")
                     }
                     GridRow {
                         Text("Folder")

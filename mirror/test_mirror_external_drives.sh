@@ -1242,7 +1242,11 @@ for a in "$@"; do [ "$a" = --ignore-existing ] || args+=("$a"); done
 exec rsync "${args[@]}"
 EOF
 chmod +x "$CASE/overwriting-rsync"
-mkdir -p "$VOLUMES/target1/34/sub"
+ln -s / "$CASE/startup-disk"
+# openrsync would replace these two target files by the source's folder and link (GNU rsync would not).
+printf 'a file\n' > "$VOLUMES/target1/34/newdir"
+ln -s new.txt "$INCOMING/link.txt"
+printf 'a file\n' > "$VOLUMES/target1/34/link.txt"
 while IFS='|' read -r name setting expected; do
   if run_mirror "$setting" < /dev/null; then
     echo "FAIL: append with $name must be refused"; exit 1
@@ -1253,15 +1257,19 @@ while IFS='|' read -r name setting expected; do
 done <<CASES
 relative path|APPEND_FROM=incoming|APPEND_FROM must be an absolute folder path
 target inside source|APPEND_FROM=$VOLUMES/target1|is inside the source folder
-source inside target|APPEND_FROM=$VOLUMES/target1/34/sub|is inside the target folder
+startup disk|APPEND_FROM=$CASE/startup-disk|is the whole startup disk
 missing folder|APPEND_FROM=$CASE/nowhere|Source folder does not exist
+folder and link over files|APPEND_FROM=$INCOMING|WARNING: TARGET1 has 2 path(s) where the source has a folder or a link
 CASES
+if [ ! -f "$VOLUMES/target1/34/newdir" ] || [ -L "$VOLUMES/target1/34/link.txt" ]; then
+  echo "FAIL: a target file in the way of a source folder or link was replaced"; exit 1
+fi
 if run_mirror APPEND_FROM="$INCOMING" RSYNC_BIN="$CASE/overwriting-rsync"; then
   echo "FAIL: an rsync that ignores --ignore-existing must not append"; exit 1
 fi
 assert_log 'cannot append safely' "overwriting rsync"
 assert_target1_untouched "overwriting rsync"
-pass=$((pass + 1)); echo "ok $pass - append refuses unsafe folders and an rsync that would overwrite"
+pass=$((pass + 1)); echo "ok $pass - append refuses unsafe folders, paths openrsync would replace, and an rsync that overwrites"
 
 # --- source selector -------------------------------------------------------
 SELECTOR="$SCRIPT_DIR/select_source_and_mirror.command"
