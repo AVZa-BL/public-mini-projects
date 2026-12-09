@@ -24,7 +24,12 @@ expect "version=2.0.0" ./next_version.sh --tags "mirror-v1.9.7" --bump major --m
 expect "version=1.9.8" ./next_version.sh --tags "mirror-v1.9.7" --bump patch --message "#major is ignored with an explicit bump"
 expect "version=1.0.11" ./next_version.sh --tags "mirror-v1.0.9 mirror-v1.0.10" --message "numeric, not lexical"
 expect "tag=mirror-v1.0.1" bash -c './next_version.sh --tags "mirror-v1.0.0" --message "x" | sed -n 2p'
-expect "version=1.0.9" bash -c 'here=$PWD; cd "$(mktemp -d)" && "$here/next_version.sh" --message "x" | sed -n 1p'
+# Outside a checkout (no tags at all) the floor mirror-v1.0.8 still counts.
+outside_git() {
+  local here=$PWD
+  (cd "$(mktemp -d)" && "$here/next_version.sh" --message "x")
+}
+expect "version=1.0.9" outside_git
 if ./next_version.sh --bump weird --tags "" >/dev/null 2>&1; then echo "FAIL: bad bump accepted"; exit 1; fi
 pass=$((pass + 1))
 echo "All $pass next_version checks passed."
