@@ -14,8 +14,9 @@ struct ProgressPanel: View {
                 if let plan = state.plan { planTiles(plan) }
                 if state.phase == .converting || (state.phase == .finished && !state.dryRun && state.plan != nil) { overall }
                 if let file = state.current, state.phase == .converting { currentFile(file) }
+                if !state.failureCounts.isEmpty { failureGroups }
                 if !state.results.isEmpty { resultsList }
-                if !state.brokenFiles.isEmpty && state.dryRun { brokenList }
+                if !state.brokenFiles.isEmpty { brokenList }
                 footer
             }
             .padding(6)
@@ -130,14 +131,33 @@ struct ProgressPanel: View {
                         Text("\(Format.bytes(r.sourceBytes)) → \(Format.bytes(r.outputBytes)) · \(Format.duration(r.elapsed))")
                             .foregroundStyle(.secondary).monospacedDigit()
                     } else {
-                        Text(r.reason.isEmpty ? r.status : r.reason).foregroundStyle(.red).lineLimit(1)
-                            .help(r.reason)
+                        Text(verbatim: FailureKind.label(r.code) + (r.reason.isEmpty ? "" : ": " + r.reason))
+                            .foregroundStyle(.red).lineLimit(1)
+                            .help(r.reason + "\n\n" + FailureKind.hint(r.code))
                     }
                 }
                 .font(.caption)
             }
             .frame(minHeight: 120, maxHeight: 220)
         }
+    }
+
+    /// Failures grouped by cause, each with what to do next.
+    private var failureGroups: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: "\(state.failed) failed — originals kept: \(state.failureSummary)")
+                .font(.subheadline.weight(.medium)).foregroundStyle(.red)
+            ForEach(state.failureGroups, id: \.code) { g in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: "\(g.count) × \(FailureKind.label(g.code))").font(.caption.weight(.semibold))
+                        .frame(minWidth: 150, alignment: .leading)
+                    Text(FailureKind.hint(g.code)).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.06)))
     }
 
     private var brokenList: some View {

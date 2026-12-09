@@ -193,7 +193,7 @@ script, bundled inside the app, so every safety rule below applies unchanged.
 | **Parameters** | Resolution (480p · 720p · 1080p · 1440p · 4K), frame rate (24 · 25 · 30 · 50 · 60), encoder (hardware / x264), video quality (bitrate rule and range, or the x264 CRF slider), audio bitrate, and originals (delete after checks / keep as `name_720p30.mp4`). Choosing a resolution or frame rate resets the bitrate range to a sensible default (+50 % above 30 fps). All settings are remembered. |
 | **Preview** | Dry run: scans and shows the plan (to convert, already standard, unreadable, estimated time) and changes nothing. |
 | **Start** | Converts. With *Delete originals* it asks for confirmation first. |
-| **Progress** | Scan progress, then an overall bar (files, % of total video time, time left), the current file with its own bar, speed and time left, ✓/✗ counters, a list of finished files with sizes or the reason for a failure, and **Open Log / Open CSV / Show Logs Folder / ffmpeg Errors**. *Script output* shows the raw text. The Dock icon shows the overall %. |
+| **Progress** | Scan progress, then an overall bar (files, % of total video time, time left), the current file with its own bar, speed and time left, ✓/✗ counters, failures grouped by cause with what to do about each (see *Reason codes* below), a list of finished files with sizes or the reason for a failure, unreadable files (also after real runs), and **Open Log / Open CSV / Show Logs Folder / ffmpeg Errors**. *Script output* shows the raw text. The Dock icon shows the overall %. |
 | **Stop** (⌘.) | Stops after cleaning up: the file in progress keeps its original and its half-written copy is deleted. **Start** again continues where it stopped. Quitting during a run asks first and does the same. |
 
 **Build and install** (needs only the Xcode Command Line Tools, `xcode-select --install`):
@@ -220,12 +220,26 @@ reads one event line per step:
 | `BROKEN` | path |
 | `FILE` | index, count, duration_s, bytes, "codec/audio,WxH,fps", path |
 | `PROG` | file_%, position_s, duration_s, speed_x, overall_%, overall_eta_s, file_eta_s |
-| `RESULT` | index, status, src_bytes, out_bytes, elapsed_s, speed_x, original_deleted, path, reason |
+| `RESULT` | index, status, src_bytes, out_bytes, elapsed_s, speed_x, original_deleted, path, reason, reason_code |
 | `SUMMARY` | converted, failed, skipped, broken, bytes_in, bytes_out, elapsed_s, log, csv, error_log |
 | `DONE` | dryrun · nothing · empty · complete · stopped · cancelled, log, csv |
 
 Paths are relative to the source folder. Without `STD_EVENTS=1` the script
 prints exactly as before.
+
+**Reason codes** (last `RESULT` field and last CSV column, empty for converted
+files; the run summary also prints failures "by reason"):
+
+| Code | Status | Meaning |
+|------|--------|---------|
+| `encode` | `FAILED_ENCODE` | ffmpeg exited with an error (often a damaged or unusual source) |
+| `nospace` | `FAILED_NOSPACE` | not enough free space for the new file plus the 10 GB reserve |
+| `duration` | `FAILED_VALIDATION` | the output's length differs from the source's (often a cut-off source) |
+| `decode_tail` | `FAILED_VALIDATION` | the last 10 s of the output do not decode cleanly |
+| `audio` | `FAILED_VALIDATION` | the source had audio, the output has none |
+| `format` | `FAILED_VALIDATION` | wrong codec, size, frame rate or pixel format, or the output is unreadable |
+| `replace` | `FAILED_REPLACE` | the checked output could not be moved into place |
+| `unreadable` | `FAILED_UNREADABLE` (CSV only) | the source has no decodable video stream; never touched |
 
 ---
 
@@ -297,7 +311,7 @@ Each run creates three files named after its start time, e.g. `standardize_20260
 | File | Content |
 |------|---------|
 | `.log` | Human-readable history: plan, every START / OK / FAIL line with timestamps, summary. |
-| `.csv` | One row per video (open in Excel/Numbers). Columns: `time, status, source, output, src_codec, src_resolution, src_fps, src_duration_s, src_bytes, out_bytes, elapsed_s, speed_x, original_deleted, reason` |
+| `.csv` | One row per video (open in Excel/Numbers). Columns: `time, status, source, output, src_codec, src_resolution, src_fps, src_duration_s, src_bytes, out_bytes, elapsed_s, speed_x, original_deleted, reason, reason_code` |
 | `_ffmpeg-errors.log` | Full ffmpeg error output for every failed file (only created when something fails). |
 
 `status` values: `CONVERTED`, `SKIPPED_COMPLIANT`, `FAILED_UNREADABLE`,

@@ -151,15 +151,15 @@ FFERR="$(mktemp "${TMPDIR:-/tmp}/stdconv-err.XXXXXX")"
 RCFILE="$(mktemp "${TMPDIR:-/tmp}/stdconv-rc.XXXXXX")"
 PIDFILE="$(mktemp "${TMPDIR:-/tmp}/stdconv-pid.XXXXXX")"
 : > "$LOG"
-echo "time,status,source,output,src_codec,src_resolution,src_fps,src_duration_s,src_bytes,out_bytes,elapsed_s,speed_x,original_deleted,reason" > "$CSV"
+echo "time,status,source,output,src_codec,src_resolution,src_fps,src_duration_s,src_bytes,out_bytes,elapsed_s,speed_x,original_deleted,reason,reason_code" > "$CSV"
 
 # ---- helpers ---------------------------------------------------------------------
 ts()   { date '+%Y-%m-%d %H:%M:%S'; }
 log()  { echo "[$(ts)] $*" >> "$LOG"; }
 say()  { log "$*"; echo "$*"; }
 csvq() { local s="${1//\"/\"\"}"; printf '"%s"' "$s"; }
-csv_row() { # status src out codec res fps dur sbytes obytes elapsed speed deleted reason
-  { printf '%s,%s,' "$(ts)" "$1"; csvq "$2"; printf ','; csvq "$3"; printf ',%s,%s,%s,%s,%s,%s,%s,%s,%s,' "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "${11}" "${12}"; csvq "${13}"; printf '\n'; } >> "$CSV"
+csv_row() { # status src out codec res fps dur sbytes obytes elapsed speed deleted reason [reason_code]
+  { printf '%s,%s,' "$(ts)" "$1"; csvq "$2"; printf ','; csvq "$3"; printf ',%s,%s,%s,%s,%s,%s,%s,%s,%s,' "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "${11}" "${12}"; csvq "${13}"; printf ',%s\n' "${14:-}"; } >> "$CSV"
 }
 fmt_hms() { local s=${1:-0}; [ "$s" -lt 0 ] 2>/dev/null && s=0
   local d=$((s/86400)) h=$(((s%86400)/3600)) m=$(((s%3600)/60)) x=$((s%60))
@@ -333,7 +333,7 @@ command -v caffeinate >/dev/null 2>&1 && caffeinate -dims -w $$ >/dev/null 2>&1 
 
 # ---- interruption handling ------------------------------------------------------------
 CUR_TMP=""
-N_OK=0; N_FAIL=0; BYTES_IN=0; BYTES_OUT=0
+N_OK=0; N_FAIL=0; BYTES_IN=0; BYTES_OUT=0; FAIL_CODES=""
 RUN_START=$(date +%s); DONE_MEDIA_S=0; IDX=0
 summary() {
   local el=$(( $(date +%s) - RUN_START ))
@@ -341,6 +341,7 @@ summary() {
   echo "${C_BOLD}Summary${C_0}"
   say "  Converted OK : $N_OK"
   say "  Failed (originals kept): $N_FAIL"
+  [ -n "$FAIL_CODES" ] && say "    by reason: $(printf '%s' "$FAIL_CODES" | tr ' ' '\n' | grep . | sort | uniq -c | awk '{printf "%s%s %d", (NR>1?", ":""), $2, $1}')"
   say "  Skipped (already standard): $N_SKIP   Unreadable: $N_BROKEN"
   say "  Size of converted originals: $(human $BYTES_IN)  ->  new files: $(human $BYTES_OUT)"
   say "  Elapsed: $(fmt_hms $el)"
@@ -433,9 +434,9 @@ for ((k=1;k<=TOTAL;k++)); do
   if [ "${avail_kb:-0}" -lt "$need_kb" ]; then
     echo "  ${C_R}SKIPPED - not enough free space ($(human $((avail_kb*1024))) free)${C_0}"
     log "FAIL nospace $src avail_kb=$avail_kb need_kb=$need_kb"
-    csv_row "FAILED_NOSPACE" "$src" "" "${codec_res%%,*}" "$(echo "$codec_res"|cut -d, -f2)" "$(echo "$codec_res"|cut -d, -f3)" "${DUR[$k]}" "$src_bytes" "" "" "" "no" "free space below requirement"
-    emit RESULT "$IDX" FAILED_NOSPACE "$src_bytes" 0 0 0 no "$(relp "$src")" "free space below requirement"
-    N_FAIL=$((N_FAIL+1)); DONE_MEDIA_S=$((DONE_MEDIA_S + DUR[$k])); continue
+    csv_row "FAILED_NOSPACE" "$src" "" "${codec_res%%,*}" "$(echo "$codec_res"|cut -d, -f2)" "$(echo "$codec_res"|cut -d, -f3)" "${DUR[$k]}" "$src_bytes" "" "" "" "no" "free space below requirement" nospace
+    emit RESULT "$IDX" FAILED_NOSPACE "$src_bytes" 0 0 0 no "$(relp "$src")" "free space below requirement" nospace
+    N_FAIL=$((N_FAIL+1)); FAIL_CODES="$FAIL_CODES nospace"; DONE_MEDIA_S=$((DONE_MEDIA_S + DUR[$k])); continue
   fi
 
   VF="scale=w=${TARGET_W}:h=${TARGET_H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${TARGET_W}:${TARGET_H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${TARGET_FPS},format=yuv420p"
@@ -463,26 +464,28 @@ for ((k=1;k<=TOTAL;k++)); do
   echo
   speed=$(awk -v d="${DUR[$k]}" -v e="$el" 'BEGIN{printf "%.1f", d/e}')
 
-  reason=""
+  # reason code: a short, stable name for the kind of failure (last RESULT
+  # field and last CSV column): encode nospace duration decode_tail format audio replace
+  reason=""; code=""
   if [ "$rc" -ne 0 ] || [ ! -s "$tmp" ]; then
     reason="ffmpeg exit code $rc: $(tail -3 "$FFERR" | tr '\n' ' ' | cut -c1-300)"
-    status="FAILED_ENCODE"
+    status="FAILED_ENCODE"; code="encode"
   else
     # ---- validation ----
-    status="FAILED_VALIDATION"
+    status="FAILED_VALIDATION"; code="format"
     if ! probe_file "$tmp"; then reason="output unreadable"
     elif [ "$P_VCODEC" != "h264" ]; then reason="output codec $P_VCODEC"
     elif [ "$P_W" != "$TARGET_W" ] || [ "$P_H" != "$TARGET_H" ]; then reason="output size ${P_W}x${P_H}"
     elif ! awk -v f="$P_FPS" -v t="$TARGET_FPS" 'BEGIN{exit !(f>t-0.05 && f<t+0.05)}'; then reason="output fps $P_FPS"
     elif ! pix_is_420_8bit "$P_PIX"; then reason="output pix_fmt $P_PIX"
-    elif [ "${HASAUD[$k]}" = "1" ] && [ "$P_ACODEC" != "aac" ]; then reason="audio missing in output"
+    elif [ "${HASAUD[$k]}" = "1" ] && [ "$P_ACODEC" != "aac" ]; then reason="audio missing in output"; code="audio"
     elif ! awk -v a="${DURF[$k]}" -v b="$P_DUR" 'BEGIN{ if(a<=0) exit !(b>1); d=a-b; if(d<0)d=-d; tol=a*0.01; if(tol<2)tol=2; exit !(d<=tol)}'; then
-      reason="duration mismatch: source ${DURF[$k]}s vs output ${P_DUR}s"
+      reason="duration mismatch: source ${DURF[$k]}s vs output ${P_DUR}s"; code="duration"
     else
       if ! tailerr=$(ffmpeg -nostdin -hide_banner -v error -sseof -10 -i "$tmp" -f null - 2>&1) || [ -n "$tailerr" ]; then
         tailerr=$(printf '%s' "$tailerr" | head -3)
-        reason="end of output does not decode cleanly: $tailerr"
-      else status="OK"; fi
+        reason="end of output does not decode cleanly: $tailerr"; code="decode_tail"
+      else status="OK"; code=""; fi
     fi
   fi
 
@@ -491,14 +494,14 @@ for ((k=1;k<=TOTAL;k++)); do
     touch -r "$src" "$tmp" 2>/dev/null
     deleted="no"
     if [ "$target" = "$src" ]; then
-      if mv -f "$tmp" "$src"; then deleted="replaced"; else status="FAILED_REPLACE"; reason="could not replace original"; fi
+      if mv -f "$tmp" "$src"; then deleted="replaced"; else status="FAILED_REPLACE"; reason="could not replace original"; code="replace"; fi
     else
       if mv "$tmp" "$target" && [ -s "$target" ]; then
         if [ $KEEP_ORIGINALS -eq 0 ]; then
           rm -f "$src" && deleted="yes"
           rm -f "$dir/._$name" 2>/dev/null
         fi
-      else status="FAILED_REPLACE"; reason="could not move output into place"; fi
+      else status="FAILED_REPLACE"; reason="could not move output into place"; code="replace"; fi
     fi
   fi
   CUR_TMP=""
@@ -512,12 +515,12 @@ for ((k=1;k<=TOTAL;k++)); do
     emit RESULT "$IDX" CONVERTED "$src_bytes" "$out_bytes" "$el" "$speed" "$deleted" "$(relp "$target")" ""
   else
     rm -f "$tmp"
-    N_FAIL=$((N_FAIL+1))
+    N_FAIL=$((N_FAIL+1)); FAIL_CODES="$FAIL_CODES $code"
     echo "  ${C_R}FAILED${C_0} ($status) - original kept. $reason"
     log "$status $src | $reason"
     { echo "===== [$(ts)] $status  $src"; echo "reason: $reason"; cat "$FFERR"; echo; } >> "$ERRLOG"
-    csv_row "$status" "$src" "" "$cr1" "$cr2" "$cr3" "${DUR[$k]}" "$src_bytes" "" "$el" "$speed" "no" "$reason"
-    emit RESULT "$IDX" "$status" "$src_bytes" 0 "$el" "$speed" no "$(relp "$src")" "$(printf '%s' "$reason" | tr '\t\n' '  ')"
+    csv_row "$status" "$src" "" "$cr1" "$cr2" "$cr3" "${DUR[$k]}" "$src_bytes" "" "$el" "$speed" "no" "$reason" "$code"
+    emit RESULT "$IDX" "$status" "$src_bytes" 0 "$el" "$speed" no "$(relp "$src")" "$(printf '%s' "$reason" | tr '\t\n' '  ')" "$code"
   fi
   DONE_MEDIA_S=$((DONE_MEDIA_S + DUR[$k]))
 done
@@ -527,7 +530,7 @@ for ((k=1;k<=TOTAL;k++)); do
   f="${FILES[$((k-1))]}"
   case "${ACTION[$k]}" in
     SKIP)   csv_row "SKIPPED_COMPLIANT" "$f" "$f" "" "" "" "${DUR[$k]}" "$(fsize "$f")" "" "" "" "no" "${INFO[$k]}" ;;
-    BROKEN) csv_row "FAILED_UNREADABLE" "$f" "" "" "" "" "" "$(fsize "$f")" "" "" "" "no" "${INFO[$k]}" ;;
+    BROKEN) csv_row "FAILED_UNREADABLE" "$f" "" "" "" "" "" "$(fsize "$f")" "" "" "" "no" "${INFO[$k]}" unreadable ;;
   esac
 done
 

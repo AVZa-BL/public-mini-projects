@@ -141,6 +141,11 @@ check "CSV: FAILED_VALIDATION"                csv_has "$CSV" "FAILED_VALIDATION"
 check "reason is duration mismatch"           csv_has "$CSV" "duration mismatch"
 check "no temp files left"                    no_tmp_left "$V2"
 check "ffmpeg error log written"              [ -s "$(newest "$LOGS" '*_ffmpeg-errors.log')" ]
+check "CSV: reason_code column is last"       head -1 "$CSV" | grep -q ',reason,reason_code$'
+check "CSV: reason code duration"             grep 'half.mp4' "$CSV" | grep -q ',duration$'
+check "summary groups failures by reason"     grep -q "by reason: duration 1" "$WORK/out.txt"
+STD_EVENTS=1 run --yes "$V2" "$LOGS"
+check "RESULT ends with the reason code"      grep -q $'^@@RESULT\t1\tFAILED_VALIDATION\t.*\tduration$' "$WORK/out.txt"
 
 # ---------------------------------------------------------------------------
 echo "== 5. --keep-originals"

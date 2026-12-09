@@ -267,7 +267,8 @@ struct ContentView: View {
         case .stopped?:
             return "\(s.converted) converted before stopping. The file in progress kept its original. Press Start to continue."
         default:
-            return "\(s.converted) converted, \(s.failed) failed (originals kept) in \(Format.duration(s.elapsed)). \(Format.bytes(s.bytesIn)) → \(Format.bytes(s.bytesOut))."
+            let why = s.failureSummary.isEmpty ? "" : " Failed: \(s.failureSummary)."
+            return "\(s.converted) converted, \(s.failed) failed (originals kept) in \(Format.duration(s.elapsed)). \(Format.bytes(s.bytesIn)) → \(Format.bytes(s.bytesOut)).\(why)"
         }
     }
 }

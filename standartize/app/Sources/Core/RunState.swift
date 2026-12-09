@@ -35,6 +35,7 @@ struct RunState {
         let speed: Double
         let originalDeleted: String
         let reason: String
+        let code: String            // FailureKind code; "" for converted files
         var ok: Bool { return status == "CONVERTED" }
     }
 
@@ -50,6 +51,9 @@ struct RunState {
     var converted = 0, failed = 0
     var bytesIn: Int64 = 0, bytesOut: Int64 = 0
     var results: [ResultRow] = []
+    /// Failures per FailureKind code, and every failed path (not capped like `results`).
+    var failureCounts: [String: Int] = [:]
+    var failedPaths: [String] = []
     var elapsed = 0
     var logPath = "", csvPath = "", errorLogPath = ""
     var doneKind: String? = nil
@@ -87,15 +91,19 @@ struct RunState {
             current?.eta = fileEta
             overallPercent = overall
             overallETA = overallEta
-        case let .result(index, status, srcBytes, outBytes, el, speed, deleted, path, reason):
+        case let .result(index, status, srcBytes, outBytes, el, speed, deleted, path, reason, reasonCode):
+            var code = ""
             if status == "CONVERTED" {
                 converted += 1; bytesIn += srcBytes; bytesOut += outBytes
             } else {
                 failed += 1
+                code = FailureKind.code(status: status, reasonCode: reasonCode)
+                failureCounts[code, default: 0] += 1
+                failedPaths.append(path)
             }
             results.insert(ResultRow(id: index, status: status, path: path, sourceBytes: srcBytes,
                                      outputBytes: outBytes, elapsed: el, speed: speed,
-                                     originalDeleted: deleted, reason: reason), at: 0)
+                                     originalDeleted: deleted, reason: reason, code: code), at: 0)
             if results.count > RunState.maxResults { results.removeLast(results.count - RunState.maxResults) }
             if let count = current?.count, count > 0, let plan = plan, plan.mediaSeconds == 0 {
                 overallPercent = Double(converted + failed) / Double(count) * 100
@@ -135,4 +143,14 @@ struct RunState {
     }
 
     var isRunning: Bool { return phase != .finished }
+
+    /// Failure groups, most common cause first: [(code, count)].
+    var failureGroups: [(code: String, count: Int)] {
+        return FailureKind.order.compactMap { c in failureCounts[c].map { (code: c, count: $0) } }
+    }
+
+    /// "2 length mismatch, 1 encode error"
+    var failureSummary: String {
+        return failureGroups.map { "\($0.count) \(FailureKind.label($0.code))" }.joined(separator: ", ")
+    }
 }

@@ -16,12 +16,12 @@ expect(EventParser.parse("@@PLAN\(t)10\(t)7\(t)2\(t)1\(t)3600\(t)123456789\(t)40
        == .plan(total: 10, convert: 7, skip: 2, broken: 1, mediaSeconds: 3600, bytes: 123456789, estimateSeconds: 400), "PLAN")
 expect(EventParser.parse("@@PROG\(t)48.20\(t)709\(t)1471\(t)9.00\(t)1.800\(t)338000\(t)84")
        == .progress(percent: 48.2, position: 709, duration: 1471, speed: 9.0, overallPercent: 1.8, overallETA: 338000, fileETA: 84), "PROG")
-expect(EventParser.parse("@@RESULT\(t)2\(t)FAILED_VALIDATION\(t)500\(t)0\(t)3\(t)1.5\(t)no\(t)x.mp4\(t)duration mismatch")
+expect(EventParser.parse("@@RESULT\(t)2\(t)FAILED_VALIDATION\(t)500\(t)0\(t)3\(t)1.5\(t)no\(t)x.mp4\(t)duration mismatch\(t)duration")
        == .result(index: 2, status: "FAILED_VALIDATION", sourceBytes: 500, outputBytes: 0, elapsed: 3, speed: 1.5,
-                  originalDeleted: "no", path: "x.mp4", reason: "duration mismatch"), "RESULT with reason")
+                  originalDeleted: "no", path: "x.mp4", reason: "duration mismatch", code: "duration"), "RESULT with reason and code")
 expect(EventParser.parse("@@RESULT\(t)1\(t)CONVERTED\(t)500\(t)600\(t)3\(t)1.5\(t)yes\(t)x.mp4\(t)")
        == .result(index: 1, status: "CONVERTED", sourceBytes: 500, outputBytes: 600, elapsed: 3, speed: 1.5,
-                  originalDeleted: "yes", path: "x.mp4", reason: ""), "RESULT empty reason")
+                  originalDeleted: "yes", path: "x.mp4", reason: "", code: ""), "RESULT empty reason, no code (older script)")
 expect(EventParser.parse("@@DONE\(t)dryrun\(t)/l/a.log\(t)/l/a.csv") == .done(kind: "dryrun", log: "/l/a.log", csv: "/l/a.csv"), "DONE")
 expect(EventParser.parse("\u{1B}[33mUnreadable files\u{1B}[0m") == .text("Unreadable files"), "ANSI stripped")
 expect(EventParser.parse("  Plan line\r") == .text("  Plan line"), "CR stripped")
@@ -39,13 +39,25 @@ s.apply(.file(index: 1, count: 2, durationSeconds: 50, bytes: 400, info: "h264/a
 s.apply(.progress(percent: 50, position: 25, duration: 50, speed: 5, overallPercent: 25, overallETA: 15, fileETA: 5))
 expect(s.current?.percent == 50 && s.overallPercent == 25 && s.overallETA == 15, "PROG updates file and overall")
 s.apply(.result(index: 1, status: "CONVERTED", sourceBytes: 400, outputBytes: 500, elapsed: 10, speed: 5,
-                originalDeleted: "yes", path: "a.mp4", reason: ""))
+                originalDeleted: "yes", path: "a.mp4", reason: "", code: ""))
 s.apply(.result(index: 2, status: "FAILED_ENCODE", sourceBytes: 600, outputBytes: 0, elapsed: 1, speed: 0,
-                originalDeleted: "no", path: "b.mkv", reason: "boom"))
+                originalDeleted: "no", path: "b.mkv", reason: "boom", code: ""))
 expect(s.converted == 1 && s.failed == 1 && s.bytesIn == 400 && s.results.first?.path == "b.mkv", "RESULT counters, newest first")
+expect(s.failureCounts == ["encode": 1] && s.failedPaths == ["b.mkv"], "missing code falls back to the status")
 s.apply(.done(kind: "complete", log: "/l/x.log", csv: "/l/x.csv"))
 s.finish(exitStatus: 1, stopRequested: false)
 expect(s.outcome == .completedWithFailures(1) && s.phase == .finished && s.csvPath == "/l/x.csv", "complete with failures")
+
+// MARK: failure groups
+var groups = RunState()
+for (i, c) in ["duration", "encode", "duration", "nospace", "weird"].enumerated() {
+    groups.apply(.result(index: i, status: "FAILED_VALIDATION", sourceBytes: 1, outputBytes: 0, elapsed: 1, speed: 1,
+                         originalDeleted: "no", path: "f\(i).mp4", reason: "r", code: c))
+}
+expect(groups.failureGroups.map { $0.code } == ["duration", "encode", "nospace", "other"], "groups in display order, unknown → other")
+expect(groups.failureSummary == "2 length mismatch, 1 encode error, 1 not enough space, 1 other", "failure summary text")
+expect(groups.failedPaths.count == 5, "every failed path kept")
+for c in FailureKind.order { expect(!FailureKind.hint(c).isEmpty && FailureKind.label(c) != "" , "hint and label for \(c)") }
 
 var stopped = RunState()
 stopped.apply(.text("something"))

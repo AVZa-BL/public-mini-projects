@@ -14,7 +14,8 @@ enum StdEvent: Equatable {
     case progress(percent: Double, position: Int, duration: Int, speed: Double,
                   overallPercent: Double, overallETA: Int, fileETA: Int)
     case result(index: Int, status: String, sourceBytes: Int64, outputBytes: Int64,
-                elapsed: Int, speed: Double, originalDeleted: String, path: String, reason: String)
+                elapsed: Int, speed: Double, originalDeleted: String, path: String, reason: String,
+                code: String)
     case summary(converted: Int, failed: Int, skipped: Int, broken: Int,
                  bytesIn: Int64, bytesOut: Int64, elapsed: Int, log: String, csv: String, errorLog: String)
     case done(kind: String, log: String, csv: String)
@@ -49,7 +50,8 @@ enum EventParser {
                              overallPercent: d(5), overallETA: n(6), fileETA: n(7))
         case "RESULT":
             return .result(index: n(1), status: s(2), sourceBytes: big(3), outputBytes: big(4),
-                           elapsed: n(5), speed: d(6), originalDeleted: s(7), path: s(8), reason: s(9))
+                           elapsed: n(5), speed: d(6), originalDeleted: s(7), path: s(8), reason: s(9),
+                           code: s(10))
         case "SUMMARY":
             return .summary(converted: n(1), failed: n(2), skipped: n(3), broken: n(4),
                             bytesIn: big(5), bytesOut: big(6), elapsed: n(7), log: s(8), csv: s(9), errorLog: s(10))
