@@ -1142,10 +1142,12 @@ class CommandLine(unittest.TestCase):
         root = make_tree({"meeting-transcriber/.env": "x"})
         self.assertEqual(self.run_cli(root, "--private-repo", PRIVATE, "--links", "warn").returncode, 1)
 
-    def test_the_private_repository_comes_from_the_environment(self):
+    def test_the_repository_itself_is_never_taken_as_private(self):
+        # In this public repository its own URLs are fine: only --private-repo names a private one, never GITHUB_REPOSITORY.
         root = make_tree({"meeting-transcriber/README.md": "[a](https://github.com/example-owner/private-dev/x)\n"})
         self.assertEqual(self.run_cli(root).returncode, 0)
-        done = self.run_cli(root, env={"GITHUB_REPOSITORY": PRIVATE})
+        self.assertEqual(self.run_cli(root, env={"GITHUB_REPOSITORY": PRIVATE}).returncode, 0)
+        done = self.run_cli(root, "--private-repo", PRIVATE)
         self.assertEqual(done.returncode, 1)
         self.assertIn("private-link", done.stdout)
 

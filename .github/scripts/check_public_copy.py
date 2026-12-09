@@ -448,14 +448,14 @@ def main(argv=None):
     parser.add_argument("root", help="a folder shaped like the public repository")
     parser.add_argument("--folder", default="meeting-transcriber", help="the published folder inside it (default: %(default)s)")
     parser.add_argument("--private-repo", action="append", metavar="OWNER/NAME",
-                        help="the private repository whose URLs must not appear (default: $GITHUB_REPOSITORY; repeatable)")
+                        help="a private repository whose URLs must not appear (repeatable; none by default)")
     parser.add_argument("--links", choices=("error", "warn"), default="error", help="whether dead and private links fail the check")
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")  # a file name that is not valid text must not crash the report
 
-    private_repos = args.private_repo or ([os.environ["GITHUB_REPOSITORY"]] if os.environ.get("GITHUB_REPOSITORY") else [])
+    private_repos = args.private_repo or []
     for repo in private_repos:
         if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo):
             print("not an OWNER/NAME repository: %s" % repo, file=sys.stderr)
