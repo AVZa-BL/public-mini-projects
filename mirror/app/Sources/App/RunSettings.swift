@@ -9,6 +9,8 @@ final class RunSettings: ObservableObject {
     @Published var subfolder: String
     @Published var dryRun: Bool
     @Published var maxDelete: String
+    @Published var mode: RunConfiguration.Mode
+    @Published var appendFrom: String
 
     init() {
         let defaults = UserDefaults.standard
@@ -17,6 +19,8 @@ final class RunSettings: ObservableObject {
         target2Name = defaults.string(forKey: "target2Name") ?? ""
         subfolder = defaults.string(forKey: "subfolder") ?? RunConfiguration.defaultSubfolder
         maxDelete = defaults.string(forKey: "maxDelete") ?? RunConfiguration.defaultMaxDelete
+        mode = RunConfiguration.Mode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .mirror
+        appendFrom = defaults.string(forKey: "appendFrom") ?? ""
         dryRun = false
     }
 
@@ -27,6 +31,8 @@ final class RunSettings: ObservableObject {
         defaults.set(target2Name, forKey: "target2Name")
         defaults.set(subfolder, forKey: "subfolder")
         defaults.set(maxDelete, forKey: "maxDelete")
+        defaults.set(mode.rawValue, forKey: "mode")
+        defaults.set(appendFrom, forKey: "appendFrom")
     }
 
     func configuration() -> RunConfiguration {
@@ -37,7 +43,9 @@ final class RunSettings: ObservableObject {
             subfolder: subfolder.trimmingCharacters(in: .whitespaces),
             dryRun: dryRun,
             maxDelete: maxDelete.trimmingCharacters(in: .whitespaces),
-            logDirectory: MirrorRunner.logDirectory
+            logDirectory: MirrorRunner.logDirectory,
+            mode: mode,
+            appendFrom: appendFrom
         )
     }
 }

@@ -10,7 +10,8 @@ struct PlanReviewView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(review.canProceed ? "Mirror these changes?" : "Nothing can be mirrored")
+            Text(review.canProceed ? (review.isAppend ? "Append these files?" : "Mirror these changes?")
+                                   : (review.isAppend ? "Nothing can be appended" : "Nothing can be mirrored"))
                 .font(.title2.weight(.semibold))
             if let failure = review.failure {
                 Label(failure, systemImage: "xmark.octagon").foregroundColor(.red)
@@ -37,17 +38,19 @@ struct PlanReviewView: View {
                     .foregroundColor(.orange)
             }
             if review.nothingToChange {
-                Text("The targets already match the source; the mirror will only check them and record the version.")
+                Text(review.isAppend ? "Every file of the source folder is already on the target(s); nothing will be copied."
+                                     : "The targets already match the source; the mirror will only check them and record the version.")
                     .foregroundColor(.secondary)
             }
-            Text("The real run scans again before it changes anything and keeps the same deletion limit.")
+            Text(review.isAppend ? "The real run scans again and adds only what is still missing; nothing on a target is overwritten or deleted."
+                                 : "The real run scans again before it changes anything and keeps the same deletion limit.")
                 .font(.caption)
                 .foregroundColor(.secondary)
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { onCancel() }
                     .keyboardShortcut(.cancelAction)
-                Button("Start Mirror") { onConfirm() }
+                Button(review.isAppend ? "Start Append" : "Start Mirror") { onConfirm() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
                     .disabled(!review.canProceed)

@@ -101,7 +101,7 @@ struct ProgressModel: Equatable {
         case .preflight(let label): return "\(label): preflight scan"
         case .transferring(let label): return "\(label): copying"
         case .betweenTargets: return "Next target…"
-        case .finishing: return "Recording the version…"
+        case .finishing: return "Finishing…"
         case .done: return "Done"
         }
     }
@@ -161,7 +161,8 @@ struct ProgressModel: Equatable {
                 currentDetail = "Copying 0 of \(files) file(s)…"
             } else {
                 currentFraction = nil
-                currentDetail = "Nothing to copy; applying deletions and metadata…"
+                let deletions = target(label)?.planDeletions ?? 0
+                currentDetail = deletions > 0 ? "Nothing to copy; applying \(deletions) deletion(s)…" : "Nothing to copy; finishing this target…"
             }
         case .progress(let progress):
             let percent = min(max(progress.percent, 0), 100)
@@ -239,7 +240,7 @@ struct ProgressModel: Equatable {
         }
         if stopped {
             outcome = .stopped
-            currentDetail = "Stopped before the mirror finished; run it again to complete."
+            currentDetail = "Stopped before the run finished; run it again to complete."
             return
         }
         if exitStatus != 0 {

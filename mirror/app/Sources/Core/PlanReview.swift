@@ -17,10 +17,13 @@ struct PlanReview: Equatable {
 
     let items: [Item]
     let unreadableSourceCount: Int
+    /// An append plan: only missing files are copied, nothing is deleted.
+    let isAppend: Bool
     /// Set when the preview itself could not run (source missing, a lock…).
     let failure: String?
 
-    init(model: ProgressModel) {
+    init(model: ProgressModel, isAppend: Bool = false) {
+        self.isAppend = isAppend
         items = model.targets.map { target in
             var problem: String? = nil
             switch target.outcome {
@@ -59,6 +62,7 @@ struct PlanReview: Equatable {
     /// "12 file(s), 4.2 GB to copy, 3 deletion(s)" or the problem.
     func line(for item: Item) -> String {
         if let problem = item.problem { return problem }
+        if isAppend { return "\(item.files ?? 0) missing file(s), \(item.size ?? "0 KB") to copy" }
         return "\(item.files ?? 0) file(s), \(item.size ?? "0 KB") to copy, \(item.deletions ?? 0) deletion(s)"
     }
 

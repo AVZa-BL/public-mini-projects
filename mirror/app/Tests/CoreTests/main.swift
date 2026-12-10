@@ -143,6 +143,32 @@ for folder in unsafeFolders {
 config.maxDelete = "none"
 check(!config.validationProblems().contains("The deletion limit must be a whole number or \"none\"."), "\"none\" is an accepted deletion limit")
 
+// Append mode (APPEND_FROM): the configuration, and the script lines that differ from a mirror's.
+var appendConfig = RunConfiguration(sourceName: "", target1Name: "AZ", target2Name: "", subfolder: "34", dryRun: false, maxDelete: "lots", logDirectory: "/tmp/logs", mode: .append, appendFrom: "/Users/me/Movies/new")
+check(appendConfig.validationProblems().isEmpty, "append needs no source drive and ignores the deletion limit: \(appendConfig.validationProblems())")
+check(appendConfig.environment()["APPEND_FROM"] == "/Users/me/Movies/new" && appendConfig.environment()["MAX_DELETE"] == "0", "append environment")
+appendConfig.sourceName = "AZ"
+check(appendConfig.validationProblems().isEmpty, "the remembered source drive may be the append target")
+for folder in ["", "relative/path", "/", "//", "/a\nb"] {
+    appendConfig.appendFrom = folder
+    check(appendConfig.validationProblems().count == 1, "append folder \(folder.debugDescription) is refused")
+}
+check(config.environment()["APPEND_FROM"] == "", "a mirror clears APPEND_FROM")
+let appendLines: [(String, MirrorEvent)] = [
+    ("--- Appending to TARGET1: /Volumes/AZ/34 ---", .targetBegan(label: "TARGET1", path: "/Volumes/AZ/34")),
+    ("SUCCESS: TARGET1 append completed on attempt 1 of 3.", .targetOutcome(label: "TARGET1", outcome: .ok, text: "SUCCESS: TARGET1 append completed on attempt 1 of 3.")),
+    ("SUCCESS (with warnings): TARGET1 append completed on attempt 3 of 3; rsync status 23 means x.", .targetOutcome(label: "TARGET1", outcome: .partial, text: "SUCCESS (with warnings): TARGET1 append completed on attempt 3 of 3; rsync status 23 means x.")),
+    ("ERROR: TARGET1 append failed after 3 attempt(s); last rsync status was 12.", .targetOutcome(label: "TARGET1", outcome: .failed, text: "ERROR: TARGET1 append failed after 3 attempt(s); last rsync status was 12.")),
+    ("INFO: TARGET1 verification: all 5 source file(s) are on the target.", .verification(label: "TARGET1", matched: true, text: "verification: all 5 source file(s) are on the target.")),
+    ("WARNING: TARGET1 verification: 1 of 5 source file(s) are not on the target, for example 'a'. See the rsync messages above.", .verification(label: "TARGET1", matched: false, text: "verification: 1 of 5 source file(s) are not on the target, for example 'a'. See the rsync messages above.")),
+    ("ERROR: TARGET1 append refused: rename or move those paths, then append again; the target was not changed.", .targetOutcome(label: "TARGET1", outcome: .failed, text: "ERROR: TARGET1 append refused: rename or move those paths, then append again; the target was not changed.")),
+    ("WARNING: Append completed with warnings: 1 succeeded (0 with skipped files), 1 failed.", .summary(.completedWithWarnings, "WARNING: Append completed with warnings: 1 succeeded (0 with skipped files), 1 failed.")),
+    ("ERROR: All attempted target appends failed (1 of 1).", .summary(.failure, "ERROR: All attempted target appends failed (1 of 1).")),
+]
+for (line, event) in appendLines {
+    check(parser.parse(line) == event, "append line \(line): \(parser.parse(line))")
+}
+
 // Version text.
 check(AppInfo.versionString(info: ["CFBundleShortVersionString": "1.2.0", "CFBundleVersion": "14", "DriveMirrorGitCommit": "3fa9c2d"]) == "1.2.0 (14) · 3fa9c2d", "version string")
 check(AppInfo.versionString(info: ["CFBundleShortVersionString": "1.2.0", "CFBundleVersion": "1.2.0"]) == "1.2.0", "version string without build")
@@ -183,10 +209,20 @@ let noSource = review(["ERROR: Source folder not found: /Volumes/x/34"], exit: 1
 check(!noSource.canProceed && noSource.failure == "Source folder not found: /Volumes/x/34", "preview failure blocks the mirror")
 check(!review(["INFO: TARGET1 preflight scan; no target changes will be made."], stopped: true).canProceed, "stopped preview cannot proceed")
 
+var appendModel = ProgressModel(targetLabels: ["TARGET1"])
+appendModel.apply(parser.parse("INFO: TARGET1 plan: 3 file(s), 1.2 MB to copy; 0 deletion(s)."))
+appendModel.apply(parser.parse("SUCCESS: TARGET1 append completed on attempt 1 of 3."))
+appendModel.complete(exitStatus: 0, stopped: false)
+let appendPlan = PlanReview(model: appendModel, isAppend: true)
+check(appendPlan.canProceed && appendPlan.line(for: appendPlan.items[0]) == "3 missing file(s), 1.2 MB to copy", "append plan line: \(appendPlan.line(for: appendPlan.items[0]))")
+
 var rootConfig = RunConfiguration(sourceName: "SSD", target1Name: "T", target2Name: "", subfolder: "34//", dryRun: false, maxDelete: "1000", logDirectory: "/tmp/logs")
 check(rootConfig.sourceRoot == "/Volumes/SSD/34", "source root drops trailing slashes")
 rootConfig.subfolder = "a/b"
 check(rootConfig.sourceRoot == "/Volumes/SSD/a/b", "source root keeps nested folders")
+rootConfig.mode = .append
+rootConfig.appendFrom = "/Users/me/new clips/"
+check(rootConfig.sourceRoot == "/Users/me/new clips", "an append's source root is the folder appended from")
 
 // Ghost rename: names and guards (pure), then real renames in a temporary folder.
 let nfd = Array("cafe\u{301}.mp4".utf8), nfc = Array("caf\u{E9}.mp4".utf8)
