@@ -30,8 +30,7 @@ nothing about an ARM phone's speed, microphone or background limits. The tests b
 
 ## Install the APK
 
-1. In the development repository on GitHub (the public copy of this folder has no CI and no APK: there, build the APK
-   yourself, see [Build it yourself](#build-it-yourself)): **Actions** > **Meeting Transcriber Android** > the latest
+1. In this repository on GitHub (or build the APK yourself, see [Build it yourself](#build-it-yourself)): **Actions** > **Meeting Transcriber Android** > the latest
    green run on `main` > **Artifacts** > `Meeting-Transcriber-Android-<n>`. It downloads as a zip; unzip it to get
    `app-arm-release.apk`. (The app is for 64-bit ARM phones, which is nearly every Android phone since 2017.)
 2. Copy the APK to the phone (USB cable, a cloud drive), **or** install it from a computer with `adb`:
@@ -57,7 +56,7 @@ The run's summary on GitHub shows `apksigner verify --print-certs` for the APK: 
 
 ## Signing key (once, optional but advised)
 
-These secrets belong to the development repository that runs the workflow (the public copy has none; a build of your
+These secrets belong to the repository that runs the workflow (a fork has none until you add your own; a build of your
 own is signed as [Build it yourself](#build-it-yourself) says). Without them every APK is signed with the build
 machine's debug key, which changes from run to run, so every update means uninstalling. With all four, all APKs share
 one key.
@@ -115,7 +114,7 @@ Tests:
   the zip for the Mac, the speed check's walk.
 - `:app:connectedEmulatorDebugAndroidTest` (an emulator or a phone with USB debugging): the filter through Android's
   own regular expressions (ICU) and the Tiny model transcribing the speed-check clip. They passed once on an x86_64
-  emulator with API 34 (4 of 4, 30 Nov 2026). On GitHub (the development repository) they run when the workflow is started by hand: **Actions** >
+  emulator with API 34 (4 of 4, 30 Nov 2026). On GitHub they run when the workflow is started by hand: **Actions** >
   **Meeting Transcriber Android** > **Run workflow** > tick **Also run the instrumented tests on an x86_64 emulator
   (API 34)** > **Run workflow**.
 

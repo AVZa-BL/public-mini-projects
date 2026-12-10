@@ -12,7 +12,7 @@
 #   ./make_signing_identity.sh            # create the certificate, put it in the login keychain, print the CI secrets
 #   ./make_signing_identity.sh --export   # print the CI secrets again for an identity that already exists
 #
-# After this, build_app.sh (and the launcher, which runs it) signs with the identity automatically. The first signed build
+# After this, build_app.sh (and any tool that runs it) signs with the identity automatically. The first signed build
 # asks for the permissions one last time (it is a new identity to macOS): allow it, and later builds keep the grant.
 # To let the releases built by GitHub Actions keep the permissions too, store the two values printed at the end as the
 # repository secrets MT_SIGNING_P12 and MT_SIGNING_P12_PASSWORD (optional; without them CI keeps signing ad-hoc).
@@ -131,7 +131,7 @@ else
   exit 1
 fi
 echo "Its designated requirement for the app will be: identifier \"com.github.avza-bl.meeting-transcriber\" and certificate leaf = H\"<this certificate>\""
-echo "Next: build the app (./build_app.sh --install, or the launcher's update). The first signed build asks for the"
+echo "Next: build the app (./build_app.sh --install). The first signed build asks for the"
 echo "permissions one last time; later builds keep them."
 echo
 echo "Optional, so that the releases built by GitHub Actions keep the permissions too: store these two repository secrets"
