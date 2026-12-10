@@ -21,6 +21,14 @@ struct RunConfiguration: Equatable {
 
     var usesSecondTarget: Bool { !target2Name.isEmpty }
 
+    /// The mirrored source folder, as the script builds it: /Volumes/<source>/<subfolder> without trailing slashes.
+    /// A rename of an unreadable file is allowed only strictly inside it.
+    var sourceRoot: String {
+        var folder = subfolder
+        while folder.hasSuffix("/") { folder.removeLast() }
+        return "/Volumes/\(sourceName)/\(folder)"
+    }
+
     var targetLabels: [String] { usesSecondTarget ? ["TARGET1", "TARGET2"] : ["TARGET1"] }
 
     func volumeName(forLabel label: String) -> String? {

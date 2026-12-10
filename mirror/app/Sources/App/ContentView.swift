@@ -7,6 +7,7 @@ struct ContentView: View {
     @StateObject private var settings = RunSettings()
     // No SwiftUI macro-backed wrappers in this app: see VolumeStore.
     @StateObject private var volumeStore = VolumeStore()
+    @StateObject private var ghostRenamer = GhostRenamer()
 
     private var volumes: [VolumeInfo] { return volumeStore.volumes }
 
@@ -336,6 +337,12 @@ struct ContentView: View {
                     .foregroundColor(.red)
                     .lineLimit(2)
             }
+            if !runner.isRunning, !runner.model.unreadablePaths.isEmpty, let config = runner.configuration {
+                Divider()
+                UnreadableFilesView(paths: runner.model.unreadablePaths,
+                                    sourceRoot: config.sourceRoot,
+                                    renamer: ghostRenamer)
+            }
             if let record = runner.model.versionRecord {
                 Text(record)
                     .font(.callout)
@@ -430,6 +437,7 @@ struct ContentView: View {
 
     private func start() {
         settings.persist()
+        ghostRenamer.reset()
         if configuration.dryRun {
             runner.start(configuration)
         } else {

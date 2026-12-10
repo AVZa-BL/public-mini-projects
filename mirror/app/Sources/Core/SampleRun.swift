@@ -69,6 +69,7 @@ enum SampleRun {
         }
         expect(model.logFile == "/Users/me/Library/Logs/Drive Mirror/mirror_2026-10-01_11-22-46.log", "log file path not captured")
         expect(model.unreadableSourceCount == 1, "unreadable source count is \(model.unreadableSourceCount), expected 1")
+        expect(model.unreadablePaths == ["/Volumes/SSDport CH1/34/AR/accented-name.mp4"], "unreadable paths are \(model.unreadablePaths)")
         expect(model.targets.count == 2, "expected 2 targets, got \(model.targets.count)")
         expect(model.target("TARGET1")?.path == "/Volumes/AZ/34", "TARGET1 path not captured")
         expect(model.target("TARGET1")?.outcome == .partial, "TARGET1 outcome is \(String(describing: model.target("TARGET1")?.outcome)), expected partial")
