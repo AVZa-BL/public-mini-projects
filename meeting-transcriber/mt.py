@@ -536,7 +536,7 @@ def check_name(name, what="name"):
 # (len(DATA) + 2 * len(name) + len(Language) + 23). Without long paths switched on, Windows allows 259 (MAX_PATH is 260
 # with the closing NUL). A name of at most 64 with --to "Brazilian Portuguese" (20) leaves 88 for the data folder: the
 # app's %LOCALAPPDATA%\Meeting Transcriber\data with a 20-character user name is 68, this folder's data\ under
-# C:\Users\<20 characters>\mini-projs about 65. Any other case (a longer data folder, --to or model) is refused before
+# C:\Users\<20 characters>\my-project about 65. Any other case (a longer data folder, --to or model) is refused before
 # anything starts (windows_path_problem). Counted in UTF-16 units, as Windows counts.
 WIN_NAME_MAX = 64
 # Device names Windows reserves in every folder, also with an extension ("NUL.txt" is NUL); ¹ ² ³ count as digits there

@@ -2,7 +2,7 @@
 
 Records a meeting (4 hours by default, up to 8, counted in recorded audio; a notice comes 10 minutes before it stops and you can extend it) **or loads any audio file**, writes a full transcript where **every line carries its language**
 (`[ru]`, `[en]`, `[de?]` — the `?` marks a low-confidence guess), and translates it to any language on request. The transcript and each translation are saved as separate text files.
-Use the **Mac app**, a terminal, or a Claude Code session in this folder (the instructions it follows are in `CLAUDE.md`, which is kept only in the development repository).
+Use the **Mac app**, a terminal, or a Claude Code session in this folder (the instructions it follows are in [`CLAUDE.md`](CLAUDE.md)).
 For meetings in a room there are also an **iPhone app** and an **Android app** (since 1.14.0, see [Phones](#phones-iphone-and-android)).
 
 ```text
@@ -115,7 +115,7 @@ would be ended by the Ctrl+C that stops the recording, and `mt.py` would then fa
 `tail -f events.log | grep --line-buffered -E '^@@(STAT|LINE)'`.
 
 The app is a front end for `mt.py` (bundled inside it), so it produces exactly the files described under *Use*.
-The same `VERSION` file versions the app, the command-line tool, the phone apps and the launcher entry. Bump it when you change the app or the tool.
+The same `VERSION` file versions the app, the command-line tool, and the phone apps. Bump it when you change the app or the tool.
 
 ## Setup (command line)
 
@@ -132,8 +132,8 @@ export ANTHROPIC_API_KEY=sk-ant-...      # only for translation
 Since 1.11.0 `mt.py` itself is meant to run on Windows 10 and 11 (x64), from PowerShell. It has not been run on a real
 Windows PC yet. On a Windows CI runner (Windows Server 2025, no sound device, no GPU) the tests run. A second CI job,
 *Engine on Windows* (`tools/win_e2e.py`), is meant to run the real speech engine there (faster-whisper on CTranslate2,
-Whisper `tiny`, on the CPU); whether it passes is shown by the latest run of the workflow `meeting-transcriber.yml` in the
-development repository (CI runs only there; the public copy of this folder has none). It installs
+Whisper `tiny`, on the CPU); whether it passes is shown by the latest run of the workflow `meeting-transcriber.yml` in this
+repository's **Actions** tab. It installs
 `requirements.txt` into a venv like the lines below, but with setup-python's `python` for `py -3.12` and without the
 two `winget` lines, runs `mt.py prepare` (ffmpeg fetched by static-ffmpeg), and transcribes two English sentences from a
 file with a Cyrillic name, with stdout through a pipe and no `PYTHONUTF8`: once plainly, and twice with
@@ -332,8 +332,8 @@ Gatekeeper is unchanged (right-click → Open on a downloaded app, as before).
 
 - **Once, on your Mac:** `./app/make_signing_identity.sh` creates the certificate "Meeting Transcriber Signing" and puts it into a
   keychain of its own (`~/Library/Keychains/meeting-transcriber-signing.keychain-db`, holding nothing else, so an export can never
-  carry another key of yours; macOS may ask for your login password once). From then on `build_app.sh` (and the launcher, which runs it when it
-  rebuilds an app from the checkout) signs with it; the build prints the designated requirement so you can see `certificate leaf`
+  carry another key of yours; macOS may ask for your login password once). From then on `build_app.sh` (and any tool that runs it to
+  rebuild the app from the checkout) signs with it; the build prints the designated requirement so you can see `certificate leaf`
   in it. The first signed build is a new identity to macOS: allow the permissions one last time, and later builds keep them.
 - **Releases built by GitHub Actions** stay ad-hoc signed, and lose the permissions at every update, until the two repository
   secrets `MT_SIGNING_P12` (the certificate and key as base64 of a `.p12`) and `MT_SIGNING_P12_PASSWORD` exist; the script prints
@@ -1047,7 +1047,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.15.1; the launcher, another project of the development repository, shows it with the date of the last change.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.15.1.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.

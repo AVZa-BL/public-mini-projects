@@ -1196,7 +1196,7 @@ def test_the_longest_data_paths_with_a_64_character_name_fit_windows_max_path_in
 
 
 def test_on_windows_a_job_whose_longest_data_path_would_not_fit_stops_before_anything_starts(monkeypatch, tmp_path, capsys):
-    data = ("C:\\Users\\" + "u" * 20 + "\\OneDrive - Contoso Corporation Ltd\\Documents\\GitHub\\mini-projs\\"
+    data = ("C:\\Users\\" + "u" * 20 + "\\OneDrive - Contoso Corporation Ltd\\Documents\\GitHub\\my-project\\"
             "meeting-transcriber\\data")                                             # 117 characters
     monkeypatch.setattr(mt, "DATA", Path(data if os.name == "nt" else "/" + data[1:]))      # absolute here too, as long
     monkeypatch.setattr(mt, "windows_long_paths", lambda: False)
