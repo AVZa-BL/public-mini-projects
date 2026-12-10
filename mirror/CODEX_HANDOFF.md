@@ -197,6 +197,11 @@ root) runs with `mirror/` as its working directory.
   `>f+++++++`), `--max-delete`, `--delete-after` and
   `--stats`, but not `--human-readable` or `--outbuf`. It exits 23 for a
   partial transfer and 25 when `--max-delete` stops deletions.
+- `app/Sources/Core/GhostRename.swift` — the app's "Rename to safe name…" for source files the run could not
+  open. The owner chose an in-app rename on the Mac, which replaces the earlier rule of never renaming source
+  entries from automation. Guards: strictly inside the source folder, exactly one matching entry, the file must
+  fail to open, the new name must be free; one `rename(2)`, nothing else. Core tests cover the guards on normal
+  files; the rename of a real exFAT ghost is unproven (none could be produced on macOS 27).
 - `delete_ghost_files.sh` / `.ps1` — one-off helpers that delete four known
   exFAT entries macOS cannot open; run on Linux/Windows, not part of the mirror.
 - Defaults: `STARTUP_DELAY_SEC=8`, `MIN_SOURCE_ITEMS=5`, `DRYRUN=0`, `PAUSE_AT_END=1`,
