@@ -216,6 +216,49 @@ appendModel.complete(exitStatus: 0, stopped: false)
 let appendPlan = PlanReview(model: appendModel, isAppend: true)
 check(appendPlan.canProceed && appendPlan.line(for: appendPlan.items[0]) == "3 missing file(s), 1.2 MB to copy", "append plan line: \(appendPlan.line(for: appendPlan.items[0]))")
 
+var rootConfig = RunConfiguration(sourceName: "SSD", target1Name: "T", target2Name: "", subfolder: "34//", dryRun: false, maxDelete: "1000", logDirectory: "/tmp/logs")
+check(rootConfig.sourceRoot == "/Volumes/SSD/34", "source root drops trailing slashes")
+rootConfig.subfolder = "a/b"
+check(rootConfig.sourceRoot == "/Volumes/SSD/a/b", "source root keeps nested folders")
+rootConfig.mode = .append
+rootConfig.appendFrom = "/Users/me/new clips/"
+check(rootConfig.sourceRoot == "/Users/me/new clips", "an append's source root is the folder appended from")
+
+// Ghost rename: names and guards (pure), then real renames in a temporary folder.
+let nfd = Array("cafe\u{301}.mp4".utf8), nfc = Array("caf\u{E9}.mp4".utf8)
+check(nfd != nfc && GhostRename.sameName(nfd, nfc), "NFD and NFC spellings are the same name")
+check(GhostRename.safeName(for: nfd) == nfc, "decomposed name → composed (NFC)")
+check(GhostRename.safeName(for: nfc) == Array("cafe.mp4".utf8), "already composed → accents dropped")
+check(GhostRename.safeName(for: Array("plain.mp4".utf8)) == nil, "plain ASCII name has no safer spelling")
+check(GhostRename.safeName(for: [0x72, 0xE9, 0x2E, 0x74]) == Array("r_.t".utf8), "invalid UTF-8 byte → _")
+check(GhostRename.relativePath("/Volumes/S/34/AR/x.mp4", root: "/Volumes/S/34") == "AR/x.mp4", "inside the source folder")
+check(GhostRename.relativePath("/Volumes/S/34/x", root: "/Volumes/S/34/") == "x", "root with trailing slash")
+for outside in ["/Volumes/S/345/x", "/Volumes/S/34", "/Volumes/T/34/x", "/Volumes/S/34/../x", "/Volumes/S/34//x", "/Volumes/S/34/./x"] {
+    check(GhostRename.relativePath(outside, root: "/Volumes/S/34") == nil, "\(outside) is refused")
+}
+let ghostRoot = NSTemporaryDirectory() + "ghost-\(getpid())"
+try? FileManager.default.removeItem(atPath: ghostRoot)
+try! FileManager.default.createDirectory(atPath: ghostRoot + "/AR", withIntermediateDirectories: true)
+func touch(_ rel: String) { FileManager.default.createFile(atPath: ghostRoot + "/" + rel, contents: Data("x".utf8)) }
+touch("AR/cafe\u{301}.mp4")
+if case .failure(let p) = GhostRename.plan(path: ghostRoot + "/AR/cafe\u{301}.mp4", sourceRoot: ghostRoot) {
+    check(p == .notAGhost, "a file that opens is not renamed (got \(p))")
+} else { check(false, "a file that opens must not get a plan") }
+check(GhostRename.plan(path: "/Volumes/Else/34/x.mp4", sourceRoot: ghostRoot) == .failure(.outsideSource), "outside the source is refused")
+check(GhostRename.plan(path: ghostRoot + "/AR/missing.mp4", sourceRoot: ghostRoot) == .failure(.notFound), "missing file is reported")
+// Linux keeps both spellings as two files: the NFC lookup then matches two entries.
+touch("AR/caf\u{E9}.mp4")
+check(GhostRename.plan(path: ghostRoot + "/AR/caf\u{E9}.mp4", sourceRoot: ghostRoot) == .failure(.ambiguous(2)), "two spellings of one name are refused")
+// perform() on a plan (the plan itself needs a real ghost, which only an exFAT drive produces).
+let renamePlan = GhostRename.Plan(directory: ghostRoot + "/AR", oldName: Array("cafe\u{301}.mp4".utf8), newName: Array("cafe.mp4".utf8))
+check(GhostRename.perform(renamePlan) == .success(true), "perform renames and the new name opens")
+check(FileManager.default.fileExists(atPath: ghostRoot + "/AR/cafe.mp4"), "renamed file exists")
+check(GhostRename.perform(renamePlan) == .failure(.notFound), "a second perform finds nothing to rename")
+touch("AR/x\u{301}.mp4"); touch("AR/x\u{E9}.mp4")
+let clash = GhostRename.Plan(directory: ghostRoot + "/AR", oldName: Array("x\u{301}.mp4".utf8), newName: Array("x\u{E9}.mp4".utf8))
+if case .failure(.nameTaken) = GhostRename.perform(clash) {} else { check(false, "perform refuses a taken name") }
+try? FileManager.default.removeItem(atPath: ghostRoot)
+
 if failures == 0 {
     print("All core checks passed.")
     exit(0)

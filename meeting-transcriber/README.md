@@ -978,6 +978,12 @@ translates, or `MT_TRANSLATOR=gemma`) uses Google's TranslateGemma 12B instead o
   lines are marked *at the end* and translated only by the final pass (the transcript itself stays live). The Translator card
   shows how many and why (its share of the minute).
 - **GPU busy** in the telemetry is an IORegistry counter that Apple does not document; take it as a hint.
+- **Made-up lines** that `screen_made_up` does not know still get through (on the project's test lines it drops 44 of 221).
+  To see how many reach your own meetings, `tools/ghost_audit.py` reads the newest meetings and their audio, writes nothing
+  into the data folder, and lists the doubtful lines and translations with the reason for each (no speech under the line,
+  loops, copies, a translation that adds or drops text, ...); `--help` explains the signs and how to label and score them.
+  From this folder, while nothing records:
+  `"$HOME/Library/Application Support/Meeting Transcriber/venv/bin/python" -I tools/ghost_audit.py --out ~/Desktop/ghost-audit`
 - Recording people requires their consent in many jurisdictions.
 
 ## Licence and business use
@@ -1063,6 +1069,7 @@ pip install pytest numpy && python3 -m pytest tests                    # mt.py (
 # (found from the blocks' ADC times, filled with silence, told); the CoreTests' "a recording holds the queue" section the app's side
 # tests/test_windows.py covers the Windows parts (faked where needed) and runs for real on the Windows CI job, where the
 # tests that send POSIX signals skip; on Windows run them with $env:PYTHONUTF8 = "1"
+# tests/test_ghost_audit.py runs tools/ghost_audit.py on three synthetic meetings (level only unless faster-whisper is installed)
 swiftc -module-name CoreTests app/Sources/Core/*.swift app/Tests/CoreTests/main.swift -o /tmp/mt-core-tests && /tmp/mt-core-tests   # the app's logic
 python3 -I tools/export_shared.py && python3 -m pytest tests/test_export_shared.py   # the phone apps' shared files (shared/), made from mt.py
 ```

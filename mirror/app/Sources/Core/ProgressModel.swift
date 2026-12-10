@@ -55,6 +55,8 @@ struct ProgressModel: Equatable {
     private(set) var errors: [String] = []
     private(set) var rsyncErrorCount: Int = 0
     private(set) var unreadableSourceCount: Int = 0
+    /// The paths listed under the unreadable-source warning (absolute, as the script prints them).
+    private(set) var unreadablePaths: [String] = []
     private(set) var versionRecord: String? = nil
     private(set) var summaryKind: SummaryKind? = nil
     private(set) var summaryText: String = ""
@@ -214,7 +216,14 @@ struct ProgressModel: Equatable {
             warnings.append(text)
         case .rsyncError:
             rsyncErrorCount += 1
-        case .info, .itemized, .other:
+        case .other(let line):
+            // "WARNING:   <path>" lines right after the count list the unreadable entries.
+            let prefix = "WARNING:   "
+            if line.hasPrefix(prefix), unreadablePaths.count < unreadableSourceCount {
+                let path = String(line.dropFirst(prefix.count))
+                if path.hasPrefix("/") { unreadablePaths.append(path) }
+            }
+        case .info, .itemized:
             break
         }
     }

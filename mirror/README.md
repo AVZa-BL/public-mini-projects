@@ -384,6 +384,32 @@ or removed mid-run) and accepted with a warning only on the last attempt. After
 each successful target, the script compares regular-file counts of source and
 target and warns on a mismatch.
 
+### Rename to safe name (app)
+
+After a run, the app lists each source file it could not open, with a
+**Rename to safe name…** button. The rename touches only the source drive and
+only after one confirmation that shows the old name, the new name and the
+folder. The new name is the composed (NFC) spelling of the old one, with any
+byte that is not valid UTF-8 replaced by `_`; if the old name is already
+composed, accents are dropped instead (`é` → `e`).
+
+It refuses, and changes nothing, when the file is not strictly inside the
+mirrored source folder, when the folder cannot be listed, when no entry or more
+than one entry matches the name, when the file opens normally (not a ghost),
+when no safer spelling exists, or when the new name is already taken. The
+rename itself is a single `rename(2)` call; the app then checks that the new
+name opens and says so.
+
+The next mirror copies the file under its new name. If a target still holds a
+copy under the old name, that copy is deleted there, and it counts toward the
+deletion limit.
+
+Not yet proven on a real ghost: none could be produced on macOS 27 (its exFAT
+driver stores composed and decomposed names as one name and refuses invalid
+UTF-8), and the drive this was built for had none left when it was scanned.
+If macOS cannot look the old name up at all, the rename fails with the file
+system's error and nothing changes; use the helper scripts below instead.
+
 To remove the known unopenable entries, mount the drive on another OS and run
 `delete_ghost_files.sh` (Linux) or `delete_ghost_files.ps1` (Windows) against
 its `34` folder. Both scripts delete fixed, hard-coded file names; read them
