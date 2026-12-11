@@ -603,6 +603,28 @@ def test_choose_language_rules():
     assert mt.choose_language(None, ["ru"]) == ("ru", 0.0, True)
 
 
+def test_only_listed_keeps_a_sure_unlisted_language_out(monkeypatch):
+    monkeypatch.setenv("MT_ONLY_LISTED", "1")
+    assert mt.choose_language([("ro", .9), ("en", .05), ("ru", .02)], ["ru", "en"]) == ("en", 0.05, True)   # guess, listed
+    assert mt.choose_language([("ro", .6), ("en", .3)], ["ru", "en"]) == ("en", 0.3, False)   # unsure: as without it
+    assert mt.choose_language([("ro", .9)], []) == ("ro", 0.9, False)                         # no list: anything goes
+    assert mt.choose_language([("ro", .9)], ["ru"]) == ("ro", 0.9, False)                     # one language is forced elsewhere
+    assert mt.fingerprint("x", ["ru", "en"], "normal", None, "ct2")["only_listed"] is True    # a checkpoint is not reused
+    monkeypatch.delenv("MT_ONLY_LISTED")
+    assert mt.choose_language([("ro", .9), ("en", .05)], ["ru", "en"]) == ("ro", 0.9, True)  # off: as before
+    assert "only_listed" not in mt.fingerprint("x", ["ru", "en"], "normal", None, "ct2")
+
+
+def test_a_chat_reply_instead_of_a_translation_keeps_the_source():
+    assert mt.not_a_reply("It seems you're encountering a technical issue. Could you tell me more?", "fi fi fi fi") == ""
+    assert mt.not_a_reply("Please provide the Romanian text you would like me to translate.", "să mai să mai") == ""
+    assert mt.not_a_reply("I'm sorry, but I can't come tomorrow.", "Извините, но я не смогу прийти завтра.") \
+        == "I'm sorry, but I can't come tomorrow."
+    assert mt.not_a_reply("Please provide the figures by Friday.", "Пожалуйста, предоставьте цифры к пятнице.") \
+        == "Please provide the figures by Friday."
+    assert mt.not_a_reply("Hello", "Привет") == "Hello"
+
+
 def test_notes_are_written_as_comment_lines_kept_in_every_file_and_never_translated(monkeypatch):
     doc = {"lines": [{"t": 1.0, "lang": "en", "conf": 1.0, "text": "Hello."},
                      {"t": 4.0, "note": "speech not recognised for 6 s"},

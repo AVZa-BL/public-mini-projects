@@ -53,6 +53,13 @@ def resolve_granularity(granularity, languages):
 
 LOW_CONF = 0.5        # below this the language tag is shown as a guess: [ru?]
 UNLISTED_CONF = 0.7   # a language outside the chosen list wins a chunk when Whisper is at least this sure of it
+
+
+def only_listed():
+    """MT_ONLY_LISTED=1: with several chosen languages, a language outside the list never wins a chunk, however sure
+    Whisper is (made-up text on noise often comes in a language nobody spoke, and Whisper is sure of it). Off by
+    default: a real line in an unlisted language is then decoded in a listed one, that is translated by Whisper."""
+    return os.environ.get("MT_ONLY_LISTED", "").strip().lower() in ("1", "true", "yes", "on")
 ETA_AFTER = 5         # chunks decoded before an estimate of the remaining time is given (the per-chunk time varies by ~6 %)
 BATCH = 80            # lines per translation request (keeps the reply well inside max_tokens)
 DATA = Path(os.environ.get("MT_HOME", Path(__file__).parent / "data"))
@@ -2149,6 +2156,9 @@ def choose_language(probs, allowed):
         return (allowed[0] if allowed else "en"), 0.0, True
     top, p = probs[0]
     if len(allowed) > 1 and top not in allowed:
+        if p >= UNLISTED_CONF and only_listed():   # sure of an unlisted language, which may not win: the best listed one,
+            lang, conf = best_allowed(probs, allowed)        # tagged as a guess
+            return lang, conf, True
         if p >= UNLISTED_CONF:
             return top, round(p, 2), True
         lang, conf = best_allowed(probs, allowed)
@@ -2259,7 +2269,8 @@ def fingerprint(src, allowed, granularity, speaker, engine, track=None):
     except OSError:
         size = mtime = None
     return {"source": str(src), "size": size, "mtime": mtime, "model": model_identity(engine), "engine": engine,
-            "languages": list(allowed), "granularity": granularity, "speaker": speaker, "track": track, "format": 1}
+            "languages": list(allowed), "granularity": granularity, "speaker": speaker, "track": track, "format": 1,
+            **({"only_listed": True} if only_listed() and len(allowed) > 1 else {})}
 
 
 def _speed_file():
@@ -5412,8 +5423,26 @@ def hy_steps(src, text, tgt, model, tok, stats=None, decoding=None):
         short = short or finish == "length"
         if stats is not None:
             stats["finish"] = "length" if short else "stop"
-        done.append(reply.split("<|eos|>")[0].strip() or p)
+        done.append(not_a_reply(reply.split("<|eos|>")[0].strip(), p) or p)
     return ("" if tgt in HY_NO_SPACES else " ").join(done), short
+
+
+# What TranslateGemma or Hy-MT3 writes instead of a translation when the source is noise ("fi fi fi", a mixed-script
+# string): "It seems you're encountering a technical issue…", "Please provide the Romanian text…" (seen in meetings).
+CHAT_REPLY = re.compile(r"^\W*(it seems (?:like )?(?:you|there|the (?:text|input|message))|please provide (?:the|a|me)\b|"
+                        r"could you (?:please )?provide\b|i(?:'m| am) sorry,? but (?:i|the|it|there)\b|as an ai\b|"
+                        r"i (?:cannot|can't|can not|am unable to|'m unable to) (?:translate|help|provide)\b|"
+                        r"(?:the|this) (?:text|input) (?:you provided|appears|seems)\b)", re.I)
+
+
+def not_a_reply(reply, source):
+    """The model's reply for one piece, or "" when it is a chat answer instead of a translation (CHAT_REPLY, and at least
+    twice as long as the source and 20 letters more: a real "I'm sorry, but I can't come" stays). The caller then keeps
+    the source, as for an empty reply."""
+    n = lambda t: sum(ch.isalpha() for ch in t)
+    if CHAT_REPLY.match(reply) and not CHAT_REPLY.match(source) and n(reply) >= 2 * n(source) + 20:
+        return ""
+    return reply
 
 
 def _pieces(text, limit):
@@ -5475,7 +5504,7 @@ def gemma_steps(src, text, tgt, model, tok, stats=None):
             yield
         if stats is not None:
             stats["finish"] = "length" if finish == "length" else "stop"
-        done.append(reply.split("<end_of_turn>")[0].strip() or p)
+        done.append(not_a_reply(reply.split("<end_of_turn>")[0].strip(), p) or p)
     return ("" if tgt.split("-")[0] in ("zh", "ja", "th") else " ").join(done)
 
 
@@ -6564,7 +6593,8 @@ GRANULARITY_HELP = ("how finely speech is cut for language detection (each chunk
                     "adaptive = normal, but a chunk that sounds mixed is re-cut at 0.2 s and each part detected on its own; "
                     "auto (default) = finest when several --language are given, else adaptive")
 LANGUAGE_HELP = ("languages spoken, comma-separated (ru,en,de or Russian,English): each speech chunk is detected among "
-                 "these only; one language forces it; omit to detect any of ~100")
+                 "these only (a language Whisper is sure of still wins, tagged as a guess, unless MT_ONLY_LISTED=1); "
+                 "one language forces it; omit to detect any of ~100")
 
 
 def preflight(hours=0.0, tracks=1, offline_targets=(), fetch=True):
