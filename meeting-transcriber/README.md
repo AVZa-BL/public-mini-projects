@@ -630,6 +630,12 @@ choose the languages that occur (all of Whisper's, with a search field) to restr
   language. When Whisper is unsure, the likeliest chosen language is used, and below 50 % the runner-up is decoded as well and the
   better fit kept. Tested on a synthetic English, Russian and German recording: all three listed gave all three tags; with German
   left out, its line became `[de?]` in German.
+- **Only the listed languages** (`MT_ONLY_LISTED=1`, since 1.15.2, off by default): a language you did not list never wins, however
+  sure Whisper is; the chunk is decoded in the likeliest listed language and tagged with a `?`. This is for the text Whisper makes
+  up on noise or silence, which often comes in a language nobody spoke (in one user's 51 meetings, 32 of 34 Romanian lines were
+  made up). The cost: a real line in an unlisted language is turned by Whisper into a listed one. For the Mac app, set it once in
+  Terminal and restart the app: `launchctl setenv MT_ONLY_LISTED 1` (until the next log-in; `launchctl unsetenv MT_ONLY_LISTED`
+  turns it off), and choose the spoken languages in the drop-down above.
 - **One language:** forced for the whole recording, whatever is really spoken (a recording that switches languages comes out
   wrong). **None (the default):** all languages, detected per chunk; below 50 % Whisper's own second choice is decoded as well and
   the better fit kept, and the line is tagged `?`.
@@ -1047,7 +1053,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.15.1.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.15.2.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1056,6 +1062,9 @@ when the Mac was too busy: the likely cause of a report that each later recordin
 It also mends translation with Claude, which could fail with `'ThinkingBlock' object has no attribute 'text'`: a reply
 from a model that thinks (the default, Sonnet 5.5, decides for itself when to) can begin with a thinking block, and only
 its text blocks hold the translation.
+1.15.2 adds `MT_ONLY_LISTED=1` (see *Languages spoken in the recording*) and keeps a chat answer that TranslateGemma or Hy-MT3
+sometimes gives instead of a translation when the source is noise ("It seems you're encountering a technical issue…",
+"Please provide the Romanian text…") out of the translation: the source line is kept there instead, as for an empty reply.
 
 ## Tests
 
