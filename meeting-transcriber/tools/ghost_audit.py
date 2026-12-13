@@ -549,11 +549,11 @@ def score(path):
         text = Path(path).expanduser().read_bytes().decode("utf-8-sig")
     except UnicodeDecodeError:
         sys.exit(f"{path} is not UTF-8: in Numbers use File > Export To > CSV (Unicode UTF-8); in Excel save as 'CSV UTF-8'")
-    try:
-        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
+    try:                                    # only the delimiter is guessed: a sample without "" would turn doubled quotes off
+        delimiter = csv.Sniffer().sniff(text[:4096], delimiters=",;\t").delimiter
     except csv.Error:
-        dialect = csv.excel
-    rows = list(csv.DictReader(io.StringIO(text), dialect=dialect))
+        delimiter = ","
+    rows = list(csv.DictReader(io.StringIO(text), delimiter=delimiter))
     if not rows or "label" not in rows[0] or "signs" not in rows[0]:
         sys.exit(f"{path}: no 'label' and 'signs' columns: save it as CSV (UTF-8) from Numbers or Excel")
     for r in rows:                          # 'Made up', 'made-up ', 'Real' -> made_up, real

@@ -169,3 +169,17 @@ def test_signs_and_read_only(tmp_path):
     again = subprocess.run([sys.executable, "-I", "-X", "utf8", str(AUDIT), "--data", str(data), "--out", str(out)],
                            capture_output=True, text=True, encoding="utf-8")
     assert again.returncode == 2 and "already holds" in again.stderr
+
+
+@pytest.mark.parametrize("sep", [",", ";"])
+def test_score_reads_quotes_past_the_sniffed_sample(tmp_path, sep):
+    """Numbers and Excel double a quote inside a quoted field; a first 4 KB without one must not turn that off."""
+    rows = [sep.join(["meeting", "t", "text", "signs", "label", "tr_label"])]
+    rows += [sep.join(["m", str(i), "plain words", "fast", "real", ""]) for i in range(300)]
+    rows.append(sep.join(["m", "999", '"he said ""stop"", then; left"', "loop", "made_up", ""]))
+    f = tmp_path / "lines.csv"
+    f.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    r = subprocess.run([sys.executable, "-I", "-X", "utf8", str(AUDIT), "--score", str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "not understood" not in r.stdout
+    assert "SPOKEN LINES: 301 labelled" in r.stdout
