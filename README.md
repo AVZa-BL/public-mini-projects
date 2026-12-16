@@ -7,6 +7,7 @@ Public, finished or MVP projects made by me and Claude.
 | Project | What it does | Status |
 |---|---|---|
 | [`meeting-transcriber/`](meeting-transcriber/) | Record a meeting or load any audio/video file → full transcript with the **language of every line** → translation into any language on request | In use; see [`VERSION`](meeting-transcriber/VERSION) |
+| [`job-search/`](job-search/) | Turn a folder of job-application records (JSON) into a personal dashboard and a job radar: funnel, follow-ups due, the next 14 days | MVP; sample data only |
 | [`mirror/`](mirror/) | One-way, exact mirroring of a folder to external drives (rsync, exFAT-aware), with a macOS app | Complete |
 | [`standartize/`](standartize/) | Batch-convert every video in a folder tree to MP4 / H.264 (default 1280×720 / 30 fps), check each result, then delete the original; includes the **Video Standardizer** macOS app | Complete |
 | [`vid-to-mp3/`](vid-to-mp3/) | Save the sound of every video in a folder (iPhone `.MOV`, `.mp4`, `.m4v`) as MP3 files, whole or only the time ranges you choose; never overwrites | Complete |

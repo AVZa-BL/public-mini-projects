@@ -1,0 +1,16 @@
+{
+  "company": "Sample Payments",
+  "title": "Analytics Lead",
+  "status": "applied",
+  "confidence": "user",
+  "applied_on": "2026-12-11",
+  "updated_on": "2026-12-11",
+  "history": [
+    {
+      "date": "2026-12-11",
+      "status": "applied",
+      "note": ""
+    }
+  ],
+  "next_step": "Follow up if there is no reply after 10 days"
+}

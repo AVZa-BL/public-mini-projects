@@ -1,0 +1,21 @@
+{
+  "company": "Demo Mobility",
+  "title": "Data Analyst",
+  "status": "rejected",
+  "confidence": "email",
+  "applied_on": "2026-10-02",
+  "updated_on": "2026-10-09",
+  "history": [
+    {
+      "date": "2026-10-02",
+      "status": "applied",
+      "note": ""
+    },
+    {
+      "date": "2026-10-09",
+      "status": "rejected",
+      "note": "Template rejection"
+    }
+  ],
+  "outcome_reason": "Template rejection"
+}

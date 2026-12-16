@@ -82,6 +82,20 @@ class Links(unittest.TestCase):
     def test_html_files_are_checked_too(self):
         self.assertEqual(kinds(scan({"meeting-transcriber/page.html": '<a href="nope.html">x</a>'})), ["dead-link"])
 
+    def test_code_in_an_html_script_is_not_a_link_but_the_script_src_is(self):
+        page = '<script src="gone.js"></script>\n<script>\nconst DATA = /*x*/{"a": 1};\nvar data=other;\n</script>\n<a href="gone.html">x</a>'
+        found = scan({"meeting-transcriber/page.html": page})
+        self.assertEqual([(f.kind, f.line) for f in found], [("dead-link", 1), ("dead-link", 6)])
+
+    def test_a_script_that_is_never_closed_hides_no_later_tag_before_it(self):
+        found = scan({"meeting-transcriber/page.html": '<a href="gone.html">x</a>\n<script>\nconst data = x;\n'})
+        self.assertEqual([f.line for f in found], [1])
+
+    def test_a_design_canvas_page_may_load_the_runtime_support_file(self):
+        page = '<script src="./support.js"></script><a href="Other.dc.html">x</a>'
+        self.assertEqual(scan({"meeting-transcriber/Main.dc.html": page, "meeting-transcriber/Other.dc.html": "x"}), [])
+        self.assertEqual(kinds(scan({"meeting-transcriber/page.html": '<script src="./support.js"></script>'})), ["dead-link"])
+
     def test_links_in_code_are_not_links(self):
         text = "`[x](nowhere.md)`\n\n```\n[y](nowhere2.md)\n```\n\n~~~\n[z](nowhere3.md)\n~~~\nreal [w](nowhere4.md)\n"
         found = scan({"meeting-transcriber/README.md": text})

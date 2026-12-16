@@ -1,0 +1,31 @@
+{
+  "company": "Dummy Fintech",
+  "title": "Senior Analyst, Risk",
+  "status": "offer",
+  "confidence": "email",
+  "applied_on": "2026-10-10",
+  "updated_on": "2026-11-25",
+  "history": [
+    {
+      "date": "2026-10-10",
+      "status": "applied",
+      "note": ""
+    },
+    {
+      "date": "2026-10-21",
+      "status": "interview",
+      "note": "First round"
+    },
+    {
+      "date": "2026-11-25",
+      "status": "offer",
+      "note": "Written offer received"
+    }
+  ],
+  "offer_history": [
+    {
+      "date": "2026-11-25",
+      "pct": 0.6
+    }
+  ]
+}

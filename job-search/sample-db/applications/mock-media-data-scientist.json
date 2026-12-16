@@ -1,0 +1,21 @@
+{
+  "company": "Mock Media",
+  "title": "Data Scientist",
+  "status": "rejected",
+  "confidence": "email",
+  "applied_on": "2026-12-02",
+  "updated_on": "2026-12-10",
+  "history": [
+    {
+      "date": "2026-12-02",
+      "status": "applied",
+      "note": ""
+    },
+    {
+      "date": "2026-12-10",
+      "status": "rejected",
+      "note": "Role filled"
+    }
+  ],
+  "outcome_reason": "Role filled"
+}

@@ -1,0 +1,16 @@
+{
+  "company": "Example Games",
+  "title": "Product Analyst, Live Games",
+  "status": "applied",
+  "confidence": "email",
+  "applied_on": "2026-12-01",
+  "updated_on": "2026-12-01",
+  "history": [
+    {
+      "date": "2026-12-01",
+      "status": "applied",
+      "note": ""
+    }
+  ],
+  "next_step": "Follow up if there is no reply after 10 days"
+}

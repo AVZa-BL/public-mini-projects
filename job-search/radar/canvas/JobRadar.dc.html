@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Job radar</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&amp;family=Roboto+Condensed:wght@700;800&amp;display=swap">
+<style>
+:root{--lime:#84cc16;--lime-strong:#3f7a00;--lime-tint:#eef8d9;--yellow:#ffc814;--yellow-strong:#8a6200;--yellow-tint:#fff4c7;--on-accent:#1d1722;--on-deep:#ffffff;--purple:#590c73;--purple-deep:#3b0050;--violet:#8e2de2;--purple-tint:#f1e4f6;--violet-tint:#efe3fc;--ink:#1d1722;--surface:#f6f3f7;--surface-tile:#ffffff;--chart-grid:#ebe6ee;--chart-axis:#6b6475;--chart-2:#e8620c;--chart-3:#8e2de2;--chart-8:#56606e;--div-mid:#ece7ef;--green-strong:#1c700d;--green-tint:#e3f4df;--red-strong:#b3100f;--red-tint:#fde4e4;--vol:linear-gradient(90deg,rgba(255,255,255,0.30) 0%,rgba(255,255,255,0.06) 38%,rgba(0,0,0,0.00) 55%,rgba(0,0,0,0.24) 100%);--volh:linear-gradient(180deg,rgba(255,255,255,0.32) 0%,rgba(255,255,255,0.05) 45%,rgba(0,0,0,0.22) 100%);--lift:inset 0 1px 0 rgba(255,255,255,0.35),0 3px 6px rgba(29,23,34,0.28)}
+.hit{border:0;padding:0;margin:0;background:transparent;cursor:pointer;font:inherit;color:inherit}
+.pill{border:1px solid var(--chart-grid);background:var(--surface-tile);color:var(--ink);border-radius:4px;padding:4px 8px;font:700 11px/1.2 Roboto,sans-serif;cursor:pointer;min-height:28px}
+.pill[aria-pressed="true"]{background:var(--purple);border-color:var(--purple);color:#ffffff}
+body{margin:0;background:var(--surface);font-family:Roboto,sans-serif;color:var(--ink)}
+a{color:var(--violet)}a:hover{color:var(--purple)}
+:focus-visible{outline:2px solid var(--violet);outline-offset:2px}
+.tile{background:var(--surface-tile);border:1px solid var(--chart-grid);border-radius:4px;padding:8px;box-sizing:border-box;display:flex;flex-direction:column;gap:4px;min-width:0;min-height:0}
+.h2{margin:0;font:700 15px/1.2 'Roboto Condensed',sans-serif;color:var(--ink)}
+.sub{margin:0;font:400 11px/1.25 Roboto,sans-serif;color:var(--chart-axis)}
+.kpi{font:800 28px/1.05 'Roboto Condensed',sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+.up{display:inline-flex;align-items:center;gap:2px;padding:2px 6px;border-radius:4px;font:700 11px/1.2 Roboto,sans-serif;background:var(--green-tint);color:var(--green-strong)}
+.down{display:inline-flex;align-items:center;gap:2px;padding:2px 6px;border-radius:4px;font:700 11px/1.2 Roboto,sans-serif;background:var(--red-tint);color:var(--red-strong)}
+.tnum{font-variant-numeric:tabular-nums}.stagebtn{border:0;padding:0;margin:0;background:transparent;cursor:pointer;font:inherit;display:inline-flex;align-items:center;gap:4px;min-height:28px;border-radius:4px}.stagebtn:hover .pillx{border-color:var(--purple)!important}.chip{border:1px solid var(--chart-grid);background:var(--surface-tile);color:var(--ink);border-radius:999px;padding:4px 10px;font:700 11px/1.2 Roboto,sans-serif;cursor:pointer;min-height:28px}.chip[aria-pressed="true"]{background:var(--purple-tint);border-color:var(--purple);color:var(--ink)}.deep{background:var(--purple-deep);border-color:var(--purple-deep)}.deep .h2,.deep .kpi,.deep .sub,.deep .plain{color:var(--on-deep)!important}.deep .trend{color:var(--on-deep)}.trend{color:var(--purple)}.plain{font-weight:700;color:var(--ink)}b{font-weight:700}
+th{position:sticky;top:0;background:#ffffff;text-align:left;font:700 11px/1.2 Roboto,sans-serif;color:var(--chart-axis);padding:6px 8px;border-bottom:1px solid var(--chart-grid)}
+td{font:400 12px/1.25 Roboto,sans-serif;color:var(--ink);padding:5px 8px;border-bottom:1px solid var(--chart-grid);font-variant-numeric:tabular-nums}
+</style>
+</helmet>
+<div style="width: 1440px; height: 1060px; box-sizing: border-box; padding: 16px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: 44px 112px 340px minmax(0, 1fr); gap: 8px; background: var(--surface)">
+
+  <header style="grid-column: span 4; display: flex; align-items: center; gap: 12px">
+    <div style="display: flex; flex-direction: column; gap: 2px; flex-grow: 1">
+      <h1 style="margin: 0; font: 800 20px/1.15 'Roboto Condensed', sans-serif; color: var(--ink)">Job radar</h1>
+      <p class="sub" style="font-size: 12px">Table and tiles synced from the Job Search Radar tracker every evening, about 22:00 · last sync <b>{{syncedLabel}}</b></p>
+    </div>
+    <span style="padding: 2px 6px; border: 1px solid var(--chart-grid); border-radius: 4px; font: 400 11px/1.2 Roboto, sans-serif; color: var(--chart-axis)">Source: Job Search Radar tracker · <b>{{total}}</b> applications since {{sinceLabel}}</span>
+    <nav style="display: flex; gap: 4px" aria-label="Views">
+      <a href="Main.dc.html" style="padding: 8px 12px; border-radius: 4px; border: 1px solid var(--chart-grid); background: var(--surface-tile); color: var(--purple); font: 700 13px/1.2 Roboto, sans-serif; text-decoration: none">Dashboard</a>
+      <a href="JobRadar.dc.html" aria-current="page" style="padding: 8px 12px; border-radius: 4px; background: var(--purple); color: #ffffff; font: 700 13px/1.2 Roboto, sans-serif; text-decoration: none">Job radar</a>
+    </nav>
+  </header>
+
+  <sc-for list="{{kpis}}" as="k" hint-placeholder-count="4">
+    <section class="tile {{k.cls}}" style="position: relative; overflow: hidden; isolation: isolate" title="{{k.trendTitle}}">
+      <svg class="trend" style="position: absolute; right: 0; bottom: 0; width: 62%; height: 60px; z-index: -1" viewBox="0 0 120 40" preserveAspectRatio="none" aria-hidden="true"><path d="{{k.area}}" fill="currentColor" fill-opacity="0.09"></path><path d="{{k.line}}" fill="none" stroke="currentColor" stroke-opacity="0.35" stroke-width="1.5" vector-effect="non-scaling-stroke"></path><line x1="0" x2="120" y1="{{k.refY}}" y2="{{k.refY}}" stroke="#56606e" stroke-opacity="{{k.refOp}}" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"></line></svg>
+      <span class="sub" style="position: absolute; right: 8px; top: 8px; font-size: 10px">{{k.trendLabel}}</span>
+      <h2 class="h2">{{k.title}}</h2>
+      <div class="kpi" style="color: {{k.color}}">{{k.value}}</div>
+      <div style="display: flex; align-items: center; gap: 6px; min-height: 18px">
+        <sc-if value="{{k.good}}" hint-placeholder-val="{{false}}"><span class="up">{{k.delta}}</span></sc-if>
+        <sc-if value="{{k.bad}}" hint-placeholder-val="{{false}}"><span class="down">{{k.delta}}</span></sc-if>
+        <sc-if value="{{k.plain}}" hint-placeholder-val="{{true}}"><span class="sub plain">{{k.delta}}</span></sc-if>
+      </div>
+      <p class="sub">{{k.caption}}</p>
+    </section>
+  </sc-for>
+
+  <section class="tile" style="gap: 8px; background: var(--yellow-tint); border-color: var(--yellow-tint)">
+    <div style="display: flex; flex-direction: column; gap: 2px">
+      <h2 class="h2">Pipeline funnel</h2>
+      <p class="sub">Applications reaching each stage · since <b>{{sinceLabel}}</b></p>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 8px; flex-grow: 1; justify-content: center">
+      <sc-for list="{{funnel}}" as="f" hint-placeholder-count="5">
+        <button type="button" class="hit" aria-label="{{f.aria}}" onMouseEnter="{{f.hover}}" onFocus="{{f.hover}}" onClick="{{f.hover}}" style="display: flex; flex-direction: column; gap: 2px; text-align: left; opacity: {{f.op}}">
+          <div style="display: flex; align-items: baseline; gap: 6px">
+            <span style="flex-grow: 1; font: 700 12px/1.2 Roboto, sans-serif">{{f.stage}}</span>
+            <span class="tnum" style="font: 800 16px/1 'Roboto Condensed', sans-serif">{{f.n}}</span>
+            <span class="sub tnum" style="width: 72px; text-align: right; font-weight: 700">{{f.conv}}</span>
+          </div>
+          <span style="width: 100%; height: 16px; background: var(--surface-tile); border-radius: 3px; display: flex; box-shadow: inset 0 1px 2px rgba(29,20,36,0.12)"><span style="width: {{f.pct}}%; background: var(--volh), var(--purple); border-radius: 3px; box-shadow: var(--lift)"></span></span>
+        </button>
+      </sc-for>
+      <p class="sub" style="min-height: 28px">{{funnelDetail}}</p>
+    </div>
+  </section>
+
+  <section class="tile" style="grid-column: span 2; gap: 8px">
+    <div style="display: flex; align-items: flex-start; gap: 8px">
+      <div style="display: flex; flex-direction: column; gap: 2px; flex-grow: 1">
+        <h2 class="h2">{{metricTitle}} per week</h2>
+        <p class="sub">ISO weeks <b>{{weekSpan}}</b> · W{{weekNow}} in progress · hover or tap a week · dashed = average <b>{{metricAvg}}</b></p>
+      </div>
+      <div style="display: flex; gap: 4px" role="group" aria-label="Metric">
+        <sc-for list="{{metricPills}}" as="p" hint-placeholder-count="3"><button type="button" class="pill" aria-pressed="{{p.pressed}}" onClick="{{p.pick}}">{{p.label}}</button></sc-for>
+      </div>
+    </div>
+    <div style="position: relative; flex-grow: 1; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 4px" role="img" aria-label="{{weeklyAria}}">
+      <div style="position: relative; height: 240px">
+        <span class="sub tnum" style="position: absolute; right: 0; top: -6px">8</span>
+        <span class="sub tnum" style="position: absolute; right: 0; top: 114px">4</span>
+        <span class="sub tnum" style="position: absolute; right: 0; top: 234px">0</span>
+      </div>
+      <div style="position: relative; height: 240px; border-bottom: 1px solid var(--chart-axis); border-top: 1px solid var(--chart-grid)" onMouseLeave="{{unhover}}">
+        <div style="position: absolute; left: 0; right: 0; top: 120px; border-top: 1px solid var(--chart-grid)"></div>
+        <div style="position: absolute; left: 0; right: 0; top: {{avgTop}}px; border-top: 2px dashed var(--chart-8)"></div>
+        <div style="position: absolute; inset: 0; display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 8px; padding: 0 6px">
+          <sc-for list="{{weeks}}" as="w" hint-placeholder-count="13">
+            <button type="button" class="hit" aria-label="{{w.aria}}" onMouseEnter="{{w.hover}}" onFocus="{{w.hover}}" onClick="{{w.hover}}" style="height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 6px; border-radius: 4px; background: {{w.bgHi}}; opacity: {{w.op}}">
+              <span class="tnum" style="font: 700 12px/1 Roboto, sans-serif; color: var(--ink)">{{w.n}}</span>
+              <span style="position: relative; width: 70%; height: {{w.h}}px; border-radius: 2px 2px 0 0; background: var(--vol), {{metricColor}}; box-shadow: var(--lift); opacity: {{w.partial}}"><span style="position: absolute; left: 0; right: 0; top: -4px; height: 8px; border-radius: 50%; opacity: {{w.cap}}; background: linear-gradient(rgba(255,255,255,0.55), rgba(255,255,255,0.15)), {{metricColor}}"></span></span>
+            </button>
+          </sc-for>
+        </div>
+        <sc-if value="{{tipOn}}" hint-placeholder-val="{{false}}">
+          <div style="position: absolute; top: 6px; left: {{tipLeft}}%; transform: translateX(-50%); min-width: 180px; max-width: 280px; padding: 6px 8px; border-radius: 4px; background: var(--ink); color: var(--surface-tile); font: 400 12px/1.3 Roboto, sans-serif; pointer-events: none; box-shadow: 0 4px 12px rgba(29,20,36,0.3); white-space: pre-line">{{tipText}}</div>
+        </sc-if>
+      </div>
+      <span></span>
+      <div style="display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 8px; padding: 0 6px">
+        <sc-for list="{{weeks}}" as="w" hint-placeholder-count="13">
+          <span style="text-align: center; font: 400 11px/1.2 Roboto, sans-serif; color: var(--chart-axis)">{{w.label}}</span>
+        </sc-for>
+      </div>
+    </div>
+  </section>
+
+  <section class="tile" style="background: var(--purple-tint); border-color: var(--purple-tint); gap: 6px">
+    <div style="display: flex; flex-direction: column; gap: 2px">
+      <h2 class="h2">Changes, last 7 days</h2>
+      <p class="sub"><b>{{changesRange}}</b> · status changes recorded in the tracker</p>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 2px">
+      <sc-for list="{{changes}}" as="c" hint-placeholder-count="10">
+        <div style="display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 6px; align-items: baseline; padding: 4px 6px; background: var(--surface-tile); border-radius: 4px">
+          <span style="font: 700 11px/1.25 Roboto, sans-serif; color: {{c.color}}" aria-label="{{c.dirLabel}}">{{c.mark}}</span>
+          <span style="font: 400 12px/1.25 Roboto, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"><span style="font-weight: 700">{{c.company}}</span> · {{c.what}}</span>
+          <span class="sub tnum" style="font-weight: 700">{{c.date}}</span>
+        </div>
+      </sc-for>
+    </div>
+  </section>
+
+  <section class="tile" style="grid-column: span 4; gap: 8px">
+    <div style="display: flex; align-items: flex-end; gap: 12px">
+      <div style="display: flex; flex-direction: column; gap: 2px; flex-grow: 1">
+        <h2 class="h2">Applications</h2>
+        <p class="sub">{{tableCaption}} · silent = days since last email · follow up after 10 silent days · Offer % is a rough estimate, not a fact</p>
+      </div>
+      <div style="display: flex; gap: 4px" role="group" aria-label="Filter by status">
+        <sc-for list="{{filters}}" as="p" hint-placeholder-count="4">
+          <button type="button" aria-pressed="{{p.pressed}}" onClick="{{p.pick}}" style="min-height: 32px; padding: 6px 10px; border-radius: 4px; cursor: pointer; font: 700 12px/1.2 Roboto, sans-serif; background: {{p.bg}}; color: {{p.fg}}; border: 1px solid {{p.border}}">{{p.label}}</button>
+        </sc-for>
+      </div>
+    </div>
+    <div style="flex-grow: 1; min-height: 0; overflow-y: auto">
+      <table style="width: 100%; border-collapse: collapse">
+        <thead>
+          <tr><th>Company</th><th>Role (as in the email)</th><th style="height: 35px">Stage</th><th>Applied</th><th>Last email</th><th style="text-align: right" title="Bar: 0–90 days">Silent</th><th style="text-align: right">Offer %</th><th>Next action</th></tr>
+        </thead>
+        <tbody>
+          <sc-for list="{{rows}}" as="r" hint-placeholder-count="14">
+            <tr>
+              <td style="font-weight: 700; white-space: nowrap">{{r.company}}</td>
+              <td>{{r.role}}</td>
+              <td>
+                <sc-if value="{{r.canMove}}" hint-placeholder-val="{{true}}"><button type="button" class="stagebtn" aria-expanded="{{r.editing}}" aria-label="{{r.moveAria}}" title="Change stage" onClick="{{r.toggle}}"><span class="pillx" style="display: inline-block; white-space: nowrap; padding: 2px 6px; border-radius: 4px; font: 700 11px/1.2 Roboto, sans-serif; background: {{r.stageBg}}; color: {{r.stageFg}}; border: 1px solid {{r.stageBorder}}">{{r.stage}}</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--chart-axis)"><path d="M6 9l6 6 6-6"></path></svg></button></sc-if>
+                <sc-if value="{{r.fixed}}" hint-placeholder-val="{{false}}"><span style="display: inline-block; white-space: nowrap; padding: 2px 6px; border-radius: 4px; font: 700 11px/1.2 Roboto, sans-serif; background: {{r.stageBg}}; color: {{r.stageFg}}; border: 1px solid {{r.stageBorder}}">{{r.stage}}</span></sc-if>
+              </td>
+              <td style="white-space: nowrap; font-weight: 700">{{r.applied}}</td>
+              <td style="white-space: nowrap; font-weight: 700">{{r.last}}</td>
+              <td style="text-align: right; position: relative; isolation: isolate; min-width: 84px"><span aria-hidden="true" style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); height: 14px; width: {{r.silentW}}px; background: var(--purple); opacity: 0.10; border-radius: 2px; z-index: -1"></span><span style="display: inline-block; padding: 2px 6px; border-radius: 4px; font-weight: 700; background: {{r.silentBg}}; color: {{r.silentFg}}">{{r.silent}}</span></td>
+              <td style="text-align: right; font-weight: 700">{{r.offer}}</td>
+              <td><sc-if value="{{r.urgent}}" hint-placeholder-val="{{false}}"><span style="display: inline-block; padding: 2px 6px; border-radius: 4px; background: var(--lime); color: var(--on-accent); font: 700 11px/1.2 Roboto, sans-serif">{{r.action}}</span></sc-if><sc-if value="{{r.calm}}" hint-placeholder-val="{{true}}"><span style="color: {{r.actionColor}}">{{r.action}}</span></sc-if><sc-if value="{{r.moved}}" hint-placeholder-val="{{false}}"> <button type="button" class="chip" style="margin-left: 6px" onClick="{{r.undo}}" aria-label="{{r.undoAria}}">Undo</button></sc-if></td>
+            </tr>
+            <sc-if value="{{r.editing}}" hint-placeholder-val="{{false}}">
+              <tr>
+                <td colspan="8" style="background: var(--purple-tint); padding: 8px">
+                  <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+                    <span style="font: 700 12px/1.2 Roboto, sans-serif; color: var(--ink)">Move <b>{{r.company}}</b> to Rejected · reason:</span>
+                    <div style="display: flex; flex-wrap: wrap; gap: 4px" role="group" aria-label="Reason">
+                      <sc-for list="{{reasonChips}}" as="c" hint-placeholder-count="6"><button type="button" class="chip" aria-pressed="{{c.pressed}}" onClick="{{c.pick}}">{{c.label}}</button></sc-for>
+                    </div>
+                    <label style="display: flex; align-items: center; gap: 6px; font: 400 12px/1.2 Roboto, sans-serif; color: var(--chart-axis)">Note
+                      <input type="text" value="{{draftNote}}" onChange="{{noteChange}}" placeholder="optional, e.g. the employer's words" style="width: 260px; min-height: 32px; box-sizing: border-box; padding: 4px 8px; border: 1px solid var(--chart-grid); border-radius: 4px; background: var(--surface-tile); color: var(--ink); font: 400 12px/1.2 Roboto, sans-serif">
+                    </label>
+                    <button type="button" onClick="{{r.confirm}}" disabled="{{noReason}}" style="min-height: 32px; padding: 6px 12px; border: 0; border-radius: 4px; background: var(--purple); color: #ffffff; font: 700 12px/1.2 Roboto, sans-serif; cursor: pointer; opacity: {{confirmOp}}">Mark rejected</button>
+                    <button type="button" class="chip" onClick="{{cancelEdit}}">Cancel</button>
+                  </div>
+                </td>
+              </tr>
+            </sc-if>
+          </sc-for>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1060}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const st = this.state || {};
+    const filter = st.filter || 'Open';
+
+
+    // Synced nightly (about 22:00 local time) from the Job Search Radar tracker
+    const DATA = /*@DATA*/{"today":"2026-12-15","todayLabel":"15 Dec 2026","weekNow":51,"weekday":"Tuesday","w0":"2026-09-21","weekNums":[39,40,41,42,43,44,45,46,47,48,49,50,51],"rangeLabel":"21 Sep – 15 Dec","synced":"2026-12-15","syncedLabel":"15 Dec","since":"2026-08-12","sinceLabel":"12 Aug","lastGmail":"15 Dec","weeklyTarget":3,"T":[["2026-08-12",null,null,null,null,"Imaginary Apps"],["2026-09-15","2026-09-29","2026-10-06","D","2026-09-29","Test Travel"],["2026-10-02","2026-10-09","2026-10-09","R",null,"Demo Mobility"],["2026-10-10","2026-10-21",null,null,"2026-10-21","Dummy Fintech"],["2026-10-20","2026-10-30","2026-11-12","R","2026-10-30","Placeholder Health"],["2026-11-03","2026-11-18",null,null,null,"Fictional Foods"],["2026-11-20","2026-11-27",null,null,"2026-11-27","Acme Analytics"],["2026-12-01",null,null,null,null,"Example Games"],["2026-12-02","2026-12-10","2026-12-10","R",null,"Mock Media"],["2026-12-11",null,null,null,null,"Sample Payments"]],"table":[["Sample Payments","Analytics Lead","Applied (you logged)","11 Dec","11 Dec",4,"Wait · follow up from 21 Dec","0%","Open"],["Mock Media","Data Scientist","Rejected","2 Dec","10 Dec",null,"—","0%","Rejected"],["Acme Analytics","Senior Data Analyst","Interview","20 Nov","4 Dec",11,"Case study presentation","0%","Open"],["Example Games","Product Analyst, Live Games","Applied (confirmed)","1 Dec","1 Dec",14,"Follow up","0%","Open"],["Dummy Fintech","Senior Analyst, Risk","Offer","10 Oct","25 Nov",20,"Offer · decide","60.0%","Open"],["Fictional Foods","BI Analyst","Paused/On hold","3 Nov","18 Nov",27,"Paused by employer","0%","Open"],["Placeholder Health","Senior Product Analyst","Rejected","20 Oct","12 Nov",null,"Rejected after interview","0%","Rejected"],["Demo Mobility","Data Analyst","Rejected","2 Oct","9 Oct",null,"—","0%","Rejected"],["Test Travel","Growth Analyst","Declined (by me)","15 Sep","6 Oct",null,"Declined by you","0%","Declined"],["Imaginary Apps","Product Analyst","No outcome recorded","12 Aug","12 Aug",null,"No outcome recorded · check or archive","0%","Unknown"]],"radarTiles":[{"title":"Applications tracked","value":"10","delta":"4 still open · 1 paused","caption":"Since 12 Aug · 3 rejected · 1 no outcome · paused count as rejected"},{"title":"Reached a conversation","value":"4","delta":"40% of tracked","caption":"Acme Analytics in process now · 1 offer"},{"title":"Follow-ups due","value":"1","delta":"Example Games","caption":"Applied 10+ days ago, no reply yet"},{"title":"Rejections, last 7 days","value":"1","delta":"1 vs 0 the 7 days before","caption":"Mock Media"}],"funnel":[["Tracked",10],["Got any reply",7],["Invited to screen or interview",4],["Interview held",4],["Offer",1]],"funnelDetail":["10 applications tracked since 12 Aug.","7 of 10 got any reply, mostly rejections.","4 invited to a call: Acme Analytics, Dummy Fintech, Placeholder Health, Test Travel.","4 interviews held: Acme Analytics, Dummy Fintech, Placeholder Health, Test Travel.","1 offer(s): Dummy Fintech."],"changes":[{"company":"Sample Payments","what":"Analytics Lead → Applied","date":"11 Dec","kind":"new"},{"company":"Mock Media","what":"Data Scientist → Rejected","date":"10 Dec","kind":"down"},{"company":"Mock Media","what":"Data Scientist → Applied","date":"2 Dec","kind":"new"},{"company":"Example Games","what":"Product Analyst, Live Games → Applied","date":"1 Dec","kind":"new"},{"company":"Acme Analytics","what":"Senior Data Analyst → Interview","date":"27 Nov","kind":"up"},{"company":"Dummy Fintech","what":"Senior Analyst, Risk → Offer","date":"25 Nov","kind":"up"},{"company":"Acme Analytics","what":"Senior Data Analyst → Applied","date":"20 Nov","kind":"new"},{"company":"Fictional Foods","what":"BI Analyst → Paused","date":"18 Nov","kind":"new"},{"company":"Placeholder Health","what":"Senior Product Analyst → Rejected","date":"12 Nov","kind":"down"},{"company":"Fictional Foods","what":"BI Analyst → Applied","date":"3 Nov","kind":"new"}],"changesRange":"3 Nov – 11 Dec","main":{"thisWeek":[],"followUpCount":1,"silent10":1,"lastInterview":{"date":"2026-12-04","company":"Acme Analytics","status":"Interview"},"interviewBooked":true,"todos":[{"label":"Acme Analytics: Send the case study slides a day before","meta":"Next: 18 Dec"},{"label":"Follow up: Example Games","meta":"14–14 days silent"},{"label":"Decide on 1 lead marked Apply","meta":"Sample Co"}],"agenda":[{"d":"2026-12-18","time":"Fri 18","title":"Acme Analytics: Case study","meta":"Two analysts from the team"},{"d":"2026-12-21","time":"Mon 21","title":"Sample Payments: follow-up window opens","meta":"Analytics Lead · applied 11 Dec"}],"openCount":5,"total":10,"rejWithin14":2,"rejKnown":3}}/*@END*/;
+    // Per application: [applied, first reply, decision, decision type R=rejected D=declined, invited to a call]
+    const T = DATA.T.map((r) => r.slice(0, 5));
+    const WN = DATA.weekNums;
+    const DAY = 864e5, D = (x) => Date.parse(x + 'T12:00:00Z');
+    const wStart = (i) => Date.parse(DATA.w0 + 'T00:00:00Z') + i * 7 * DAY;
+    const wEnd = (i) => Math.min(wStart(i + 1) - 1, Date.parse(DATA.today + 'T23:59:59Z'));
+    const idx = Array.from({ length: 13 }, (_, i) => i);
+    const sTracked = idx.map((i) => T.filter((r) => D(r[0] || r[2]) <= wEnd(i)).length);
+    const sConv = idx.map((i) => T.filter((r) => r[4] && D(r[4]) <= wEnd(i)).length);
+    const sFollow = idx.map((i) => T.filter((r) => r[0] && D(r[0]) <= wEnd(i) - 10 * DAY && (!r[1] || D(r[1]) > wEnd(i))).length);
+    const sRej = idx.map((i) => T.filter((r) => r[3] === 'R' && D(r[2]) >= wStart(i) && D(r[2]) <= wEnd(i)).length);
+    const bg = (a, ref) => {
+      const hi = Math.max.apply(null, a.concat(ref == null ? [] : [ref])) || 1;
+      const X = (i) => (i * 120 / (a.length - 1)).toFixed(1), Y = (v) => (38 - v / hi * 32).toFixed(1);
+      const line = a.map((v, i) => (i ? 'L' : 'M') + X(i) + ',' + Y(v)).join(' ');
+      return { line: line, area: line + ' L120,40 L0,40 Z', refY: ref == null ? 0 : Y(ref), refOp: ref == null ? 0 : 0.8 };
+    };
+    const rejAvg = sRej.reduce((p, c) => p + c, 0) / 13;
+    const trends = [
+      Object.assign(bg(sTracked), { trendLabel: 'cumulative · W' + WN[0] + '–' + WN[12], trendTitle: 'Applications tracked, cumulative by week: ' + sTracked.join(', ') }),
+      Object.assign(bg(sConv), { trendLabel: 'cumulative invites', trendTitle: 'Invited to a call, cumulative by week: ' + sConv.join(', ') }),
+      Object.assign(bg(sFollow, 0), { trendLabel: 'weekly · target 0', trendTitle: 'Applications silent 10+ days at each week end: ' + sFollow.join(', ') + '. Target 0.' }),
+      Object.assign(bg(sRej, rejAvg), { trendLabel: 'per week · dashed = avg ' + rejAvg.toFixed(1), trendTitle: 'Rejections per week: ' + sRej.join(', ') })
+    ];
+    const TILE = [['var(--ink)', ''], ['var(--ink)', ''], ['var(--on-deep)', 'deep'], ['var(--ink)', '']];
+    const kpis0 = DATA.radarTiles.map((k, i) => Object.assign({ plain: true, good: false, bad: false, color: TILE[i][0], cls: TILE[i][1] }, k));
+
+    const kpis = kpis0.map((k, i) => Object.assign({}, k, trends[i]));
+
+    const f = DATA.funnel, FD = DATA.funnelDetail;
+    const funnel = f.map((x, i) => ({
+      op: this.state && this.state.hf != null && this.state.hf !== i ? 0.45 : 1, aria: x[0] + ': ' + x[1], hover: () => this.setState({ hf: i }),
+      stage: x[0], n: x[1], pct: (x[1] / (f[0][1] || 1) * 100).toFixed(1),
+      conv: i === 0 ? '100%' : Math.round(x[1] / f[i - 1][1] * 100) + '% of prev.'
+    }));
+
+    const metric = st.metric || 'sent', hw = st.hw == null ? null : st.hw;
+    const inW = (x, i) => x && D(x) >= wStart(i) && D(x) <= wEnd(i);
+    const series = {
+      sent: idx.map((i) => T.filter((r) => inW(r[0], i)).length),
+      replies: idx.map((i) => T.filter((r) => inW(r[1], i)).length),
+      rejections: sRej
+    };
+    const wk = series[metric];
+    const avg = wk.reduce((p, c) => p + c, 0) / 13;
+    const metricColor = { sent: 'var(--purple)', replies: 'var(--chart-2)', rejections: 'var(--chart-3)' }[metric];
+    const unhover = () => this.setState({ hw: null });
+    const fmtD = (t) => new Date(t).toISOString().slice(5, 10).split('-').reverse().join('.');
+    const weeks = wk.map((n, i) => ({
+      n: n, label: 'W' + WN[i], h: n * 30, cap: n ? 1 : 0, partial: i === 12 ? 0.75 : 1,
+      op: hw == null || hw === i ? 1 : 0.4, bgHi: hw === i ? 'rgba(89,12,115,0.07)' : 'transparent',
+      aria: 'Week ' + WN[i] + ': ' + n + ' ' + metric,
+      hover: () => this.setState({ hw: i })
+    }));
+    const tw = hw == null ? 0 : hw;
+    const tipText = hw == null ? '' : ('W' + WN[tw] + ' · ' + fmtD(wStart(tw)) + '–' + fmtD(wEnd(tw)) + (tw === 12 ? ' (so far)' : '') +
+      '\nSent ' + series.sent[tw] + ' · replies ' + series.replies[tw] + ' · rejections ' + series.rejections[tw] +
+      '\nvs average: ' + (wk[tw] - avg >= 0 ? '+' : '') + (wk[tw] - avg).toFixed(1) + ' ' + metric);
+    const metricPills = [['sent', 'Sent'], ['replies', 'Replies'], ['rejections', 'Rejections']].map((p) => ({ label: p[1], pressed: metric === p[0] ? 'true' : 'false', pick: () => this.setState({ metric: p[0], hw: null }) }));
+    const metricTitle = { sent: 'Applications sent', replies: 'Replies received', rejections: 'Rejections' }[metric];
+
+    const R = '#b3100f', G = '#6b6475';
+    const KIND = { down: ['▼', R, 'Closed'], up: ['▲', '#3f7a00', 'Progress'], new: ['•', G, 'New'] };
+    const changes = DATA.changes.map((c) => ({ company: c.company, what: c.what, date: c.date, mark: KIND[c.kind][0], color: KIND[c.kind][1], dirLabel: KIND[c.kind][2] }));
+
+    const style = {
+      'Applied (confirmed)': ['#ffffff', '#1d1722', '#56606e'],
+      'Applied (you logged)': ['#ffffff', '#1d1722', '#dcbdea'],
+      'Paused/On hold': ['#efe3fc', '#1d1722', '#efe3fc'],
+            'Rejected': ['#ece7ef', '#6b6475', '#ece7ef'],
+      'Declined (by me)': ['#ece7ef', '#6b6475', '#dcbdea'],
+      'Interview': ['#f1e4f6', '#1d1722', '#590c73'],
+      'Offer': ['#eef8d9', '#1d1722', '#3f7a00'],
+      'No outcome recorded': ['#ffffff', '#6b6475', '#ebe6ee']
+    };
+    const FU = 'Follow up', STALE = 'Follow up or archive (stale)';
+    // [company, role, stage, applied, last contact, silent days | null, next action, offer %, group]
+    const all = DATA.table.map((r) => r.slice());
+
+    const DEFAULT_MOVED = {};
+    all.filter((r) => r[2] === 'Paused/On hold').forEach((r) => { DEFAULT_MOVED[r[0] + '|' + r[1]] = { reason: 'Paused by employer', note: '', date: '', auto: true }; });
+    const moved = st.moved || DEFAULT_MOVED, editKey = st.editKey || null, draftReason = st.draftReason || '', draftNote = st.draftNote || '';
+    const TODAY = DATA.syncedLabel;
+    const keyOf = (r) => r[0] + '|' + r[1];
+    all.forEach((r) => { const m = moved[keyOf(r)]; if (m) { r.push(r[2]); r[2] = 'Rejected'; r[5] = null; r[6] = m.auto ? 'Paused by employer · counted as rejected by default' : 'Rejected by you ' + m.date + ' · ' + m.reason + (m.note ? ' (' + m.note + ')' : ''); r[7] = '0%'; r[8] = 'Rejected'; if (!m.auto) r[4] = m.date; } });
+    Object.keys(moved).filter((k) => !moved[k].auto).forEach((k) => { const m = moved[k]; changes.unshift({ company: k.split('|')[0], what: '→ Rejected (you): ' + m.reason + (m.note ? ' · ' + m.note : ''), date: m.date, mark: '▼', color: R, dirLabel: 'Closed' }); });
+    const REASONS = ['Template rejection', 'Role filled or closed', 'Not enough ownership', 'Seniority mismatch', 'Location or permit', 'Other'];
+    const reasonChips = REASONS.map((x) => ({ label: x, pressed: draftReason === x ? 'true' : 'false', pick: () => this.setState({ draftReason: x }) }));
+    const rows = all.filter((r) => filter === 'All' || r[8] === filter).map((r) => {
+      const s = style[r[2]], overdue = r[5] !== null && r[5] >= 10 && r[2] === 'Applied (confirmed)';
+      const urgent = r[6] === FU || r[6] === STALE || r[6].indexOf('Chase') === 0;
+      return {
+        company: r[0], role: r[1], stage: r[2], applied: r[3], last: r[4], offer: r[7],
+        stageBg: s[0], stageFg: s[1], stageBorder: s[2],
+        silent: r[5] === null ? '—' : r[5] + ' d', silentW: r[5] === null ? 0 : Math.round(Math.min(r[5], 90) / 90 * 72),
+        silentBg: overdue ? '#f1e4f6' : 'transparent', silentFg: '#1d1722',
+        action: r[6], urgent: urgent && !moved[keyOf(r)], calm: !urgent || !!moved[keyOf(r)], actionColor: r[8] === 'Open' ? '#1d1722' : '#6b6475',
+        canMove: r[2] !== 'Rejected' && r[2] !== 'Declined (by me)', fixed: r[2] === 'Rejected' || r[2] === 'Declined (by me)',
+        editing: editKey === keyOf(r), moved: !!moved[keyOf(r)],
+        moveAria: 'Change stage of ' + r[0] + ', now ' + r[2],
+        undoAria: (moved[keyOf(r)] && moved[keyOf(r)].auto ? 'Restore ' + r[0] + ' to Paused' : 'Undo rejection of ' + r[0]),
+        toggle: () => this.setState({ editKey: editKey === keyOf(r) ? null : keyOf(r), draftReason: '', draftNote: '' }),
+        confirm: () => { if (!draftReason) return; const n = Object.assign({}, moved); n[keyOf(r)] = { reason: draftReason, note: draftNote.trim(), date: TODAY }; this.setState({ moved: n, editKey: null, draftReason: '', draftNote: '' }); },
+        undo: () => { const n = Object.assign({}, moved); delete n[keyOf(r)]; this.setState({ moved: n }); }
+      };
+    });
+
+    const filters = ['Open', 'Rejected', 'Declined', 'Unknown', 'All'].map((s) => {
+      const on = s === filter;
+      const n = s === 'All' ? all.length : all.filter((r) => r[8] === s).length;
+      return {
+        label: (s === 'Unknown' ? 'No outcome' : s) + ' · ' + n, pressed: on ? 'true' : 'false',
+        bg: on ? '#590c73' : '#ffffff', fg: on ? '#ffffff' : '#590c73', border: on ? '#590c73' : '#dcbdea',
+        pick: () => this.setState({ filter: s })
+      };
+    });
+
+    return {
+      syncedLabel: DATA.syncedLabel, sinceLabel: DATA.sinceLabel, total: all.length, weekSpan: WN[0] + '–' + WN[12], weekNow: DATA.weekNow, changesRange: DATA.changesRange,
+      kpis, funnel, weeks, changes: changes.slice(0, 10), rows, filters, reasonChips, draftNote, noReason: !draftReason, confirmOp: draftReason ? 1 : 0.5,
+      noteChange: (e) => this.setState({ draftNote: e.target.value }), cancelEdit: () => this.setState({ editKey: null, draftReason: '', draftNote: '' }),
+      avgTop: (240 - avg * 30).toFixed(1), metricAvg: avg.toFixed(1), metricColor, metricPills, metricTitle, unhover, tipOn: hw != null, tipText, tipLeft: ((tw + 0.5) / 13 * 100).toFixed(1),
+      funnelDetail: this.state && this.state.hf != null ? FD[this.state.hf] : 'Hover or tap a stage for who is in it.',
+      weeklyAria: metricTitle + ' per ISO week, weeks 27 to 39: ' + wk.join(', ') + '. Average ' + avg.toFixed(1) + ' per week.',
+      tableCaption: 'Synced from the Job Search Radar tracker on ' + DATA.syncedLabel + ' · showing ' + rows.length + ' of ' + all.length + ' · click a stage to move it to Rejected'
+    };
+  }
+}
+</script>
+</body>
+</html>
