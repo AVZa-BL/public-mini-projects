@@ -494,6 +494,10 @@ Defaults can be overridden for one invocation with environment variables:
 | `TARGET1_SUBFOLDER` | `34` | First relative target folder |
 | `TARGET2_VOLUME_NAME` | `AZ` | Second target volume |
 | `TARGET2_SUBFOLDER` | `34` | Second relative target folder |
+| `TARGET3_VOLUME_NAME` | empty (unused) | Third target volume |
+| `TARGET3_SUBFOLDER` | `34` | Third relative target folder |
+| `TARGET4_VOLUME_NAME` | empty (unused) | Fourth target volume |
+| `TARGET4_SUBFOLDER` | `34` | Fourth relative target folder |
 | `STARTUP_DELAY_SEC` | `8` | Mount-settling delay for non-interactive runs (skipped when started by hand) |
 | `MIN_SOURCE_ITEMS` | `5` | Required top-level source items (not counting `._*` and `.DS_Store` unless `COPY_APPLE_METADATA_FILES=1`) |
 | `DRYRUN` | `0` | Set to `1` for an rsync preview |
@@ -509,6 +513,8 @@ Defaults can be overridden for one invocation with environment variables:
 | `VIDEO_EXTENSIONS` | `mp4 m4v mov …` | Extensions counted as videos in the version record |
 | `RSYNC_BIN` | `rsync` | rsync executable to use |
 | `APPEND_FROM` | empty | Absolute folder to append from instead of mirroring (see "Appending from a folder") |
+
+An empty target name leaves that slot unused. No two targets may name the same folder.
 
 A subfolder is a plain relative path of real names below the volume (`34`, `Projects/34`). A script run is refused
 before anything is copied if it contains a `.` or `..` part, an empty part (`a//b`), starts with `/`, or contains control

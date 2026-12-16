@@ -7,10 +7,15 @@ set -u
 
 SOURCE_VOLUME_NAME=${SOURCE_VOLUME_NAME:-"AZ"}
 SOURCE_SUBFOLDER=${SOURCE_SUBFOLDER:-"34"}
-TARGET1_VOLUME_NAME=${TARGET1_VOLUME_NAME:-"HDD 2tb"}
+# Up to four targets. An empty volume name means the slot is unused.
+TARGET1_VOLUME_NAME=${TARGET1_VOLUME_NAME-"HDD 2tb"}
 TARGET1_SUBFOLDER=${TARGET1_SUBFOLDER:-"34"}
-TARGET2_VOLUME_NAME=${TARGET2_VOLUME_NAME:-"SSDport CH1"}
+TARGET2_VOLUME_NAME=${TARGET2_VOLUME_NAME-"SSDport CH1"}
 TARGET2_SUBFOLDER=${TARGET2_SUBFOLDER:-"34"}
+TARGET3_VOLUME_NAME=${TARGET3_VOLUME_NAME-""}
+TARGET3_SUBFOLDER=${TARGET3_SUBFOLDER:-"34"}
+TARGET4_VOLUME_NAME=${TARGET4_VOLUME_NAME-""}
+TARGET4_SUBFOLDER=${TARGET4_SUBFOLDER:-"34"}
 VOLUMES_ROOT=${VOLUMES_ROOT:-/Volumes}
 STARTUP_DELAY_SEC=${STARTUP_DELAY_SEC:-8}
 MIN_SOURCE_ITEMS=${MIN_SOURCE_ITEMS:-5}
@@ -271,19 +276,43 @@ elif [ "$STARTUP_DELAY_SEC" -gt 0 ]; then
 fi
 
 validate_subfolder "$SOURCE_SUBFOLDER"
-validate_subfolder "$TARGET1_SUBFOLDER"
-validate_subfolder "$TARGET2_SUBFOLDER"
 # "34/" is "34": with the slashes gone, source and targets can be compared as written (see below).
-strip_trailing_slashes "$SOURCE_SUBFOLDER";  SOURCE_SUBFOLDER=$REPLY
-strip_trailing_slashes "$TARGET1_SUBFOLDER"; TARGET1_SUBFOLDER=$REPLY
-strip_trailing_slashes "$TARGET2_SUBFOLDER"; TARGET2_SUBFOLDER=$REPLY
+strip_trailing_slashes "$SOURCE_SUBFOLDER"; SOURCE_SUBFOLDER=$REPLY
 
 source_volume="$VOLUMES_ROOT/$SOURCE_VOLUME_NAME"
 source_dir="$source_volume/$SOURCE_SUBFOLDER"
-target1_volume="$VOLUMES_ROOT/$TARGET1_VOLUME_NAME"
-target1_dir="$target1_volume/$TARGET1_SUBFOLDER"
-target2_volume="$VOLUMES_ROOT/$TARGET2_VOLUME_NAME"
-target2_dir="$target2_volume/$TARGET2_SUBFOLDER"
+
+# The used targets, by slot number: target_numbers is " 1 2", the arrays are indexed by that number.
+target_numbers=""
+target_name=()
+target_subfolder=()
+target_volume=()
+target_dir=()
+target_result=()   # not-mounted, failed, ok or partial
+for n in 1 2 3 4; do
+  name_var="TARGET${n}_VOLUME_NAME"
+  subfolder_var="TARGET${n}_SUBFOLDER"
+  [ -n "${!name_var}" ] || continue
+  validate_subfolder "${!subfolder_var}"
+  strip_trailing_slashes "${!subfolder_var}"
+  target_numbers="$target_numbers $n"
+  target_name[n]=${!name_var}
+  target_subfolder[n]=$REPLY
+  target_volume[n]="$VOLUMES_ROOT/${!name_var}"
+  target_dir[n]="${target_volume[n]}/$REPLY"
+  target_result[n]=not-mounted
+done
+
+# Two slots naming one folder would copy (and delete) into it twice, at the same time when run in parallel.
+# -ef also catches names that differ only in letter case on a case-insensitive drive.
+for n in $target_numbers; do
+  for m in $target_numbers; do
+    [ "$m" -lt "$n" ] || continue
+    if [ "${target_dir[m]}" = "${target_dir[n]}" ] || [ "${target_dir[m]}" -ef "${target_dir[n]}" ]; then
+      fail "TARGET$m and TARGET$n are the same folder: ${target_dir[n]}"
+    fi
+  done
+done
 
 if [ -n "$APPEND_FROM" ]; then
   case "$APPEND_FROM" in
@@ -300,16 +329,17 @@ if [ -n "$APPEND_FROM" ]; then
   physical_dir "$source_dir" || fail "Cannot open the source folder: $source_dir"
   source_real=$REPLY
   [ "$source_real" != / ] || fail "The source folder $source_dir is the whole startup disk (/)."
-  for target_dir in "$target1_dir" "$target2_dir"; do
-    physical_dir "$target_dir" 2>/dev/null || continue
+  for n in $target_numbers; do
+    physical_dir "${target_dir[n]}" 2>/dev/null || continue
     case "$REPLY/" in
-      "$source_real/"*) fail "The target folder $target_dir is inside the source folder $source_dir." ;;
+      "$source_real/"*) fail "The target folder ${target_dir[n]} is inside the source folder $source_dir." ;;
     esac
   done
   echo "INFO: Append mode: copying from $source_dir only the files and folders that each target folder does not have yet; nothing on a target is overwritten or deleted."
 else
-  [ "$target1_dir" != "$source_dir" ] || fail "TARGET1 resolves to the source folder."
-  [ "$target2_dir" != "$source_dir" ] || fail "TARGET2 resolves to the source folder."
+  for n in $target_numbers; do
+    [ "${target_dir[n]}" != "$source_dir" ] || fail "TARGET$n resolves to the source folder."
+  done
   volume_is_mounted "$source_volume" || fail "Source volume is not mounted: $source_volume"
 fi
 [ -d "$source_dir" ] || fail "Source folder does not exist: $source_dir"
@@ -843,10 +873,10 @@ record_mirror_version() {
   local highest=0 v
   local candidates
   candidates=$(recorded_version "$(version_file_of "$source_volume" "$SOURCE_SUBFOLDER")")
-  [ "$target1_result" = "not-mounted" ] ||
-    candidates="$candidates $(recorded_version "$(version_file_of "$target1_volume" "$TARGET1_SUBFOLDER")")"
-  [ "$target2_result" = "not-mounted" ] ||
-    candidates="$candidates $(recorded_version "$(version_file_of "$target2_volume" "$TARGET2_SUBFOLDER")")"
+  for n in $target_numbers; do
+    [ "${target_result[n]}" = "not-mounted" ] ||
+      candidates="$candidates $(recorded_version "$(version_file_of "${target_volume[n]}" "${target_subfolder[n]}")")"
+  done
   for v in $candidates; do
     [ "$v" -le "$highest" ] || highest=$v
   done
@@ -855,15 +885,17 @@ record_mirror_version() {
   version_files=$(count_content_files "$source_dir")
   version_videos=$(count_video_files "$source_dir")
   version_bytes=$(sum_content_bytes "$source_dir")
-  version_targets="$TARGET1_VOLUME_NAME=$target1_result, $TARGET2_VOLUME_NAME=$target2_result"
+  version_targets=""
+  for n in $target_numbers; do
+    version_targets="$version_targets${version_targets:+, }${target_name[n]}=${target_result[n]}"
+  done
   echo "INFO: Mirror version $mirror_version: $version_videos video(s), $version_files file(s), $(human_bytes "$version_bytes") from $SOURCE_VOLUME_NAME/$SOURCE_SUBFOLDER."
   write_version_record "$source_volume" "$SOURCE_SUBFOLDER" source || true
-  case "$target1_result" in
-    ok|partial) write_version_record "$target1_volume" "$TARGET1_SUBFOLDER" mirror || true ;;
-  esac
-  case "$target2_result" in
-    ok|partial) write_version_record "$target2_volume" "$TARGET2_SUBFOLDER" mirror || true ;;
-  esac
+  for n in $target_numbers; do
+    case "${target_result[n]}" in
+      ok|partial) write_version_record "${target_volume[n]}" "${target_subfolder[n]}" mirror || true ;;
+    esac
+  done
 }
 
 # A target left with a directory where the source has a file is not a mirror.
@@ -875,14 +907,8 @@ target_unmirrored() {
   set_result "$label" failed
 }
 
-# Outcome per target: not-mounted, failed, ok or partial.
-target1_result=not-mounted
-target2_result=not-mounted
 set_result() {
-  case "$1" in
-    TARGET1) target1_result=$2 ;;
-    TARGET2) target2_result=$2 ;;
-  esac
+  target_result[${1#TARGET}]=$2
 }
 
 # Apple metadata sidecars are never content: with the default policy rsync
@@ -1117,8 +1143,9 @@ mirror_target() {
   echo "ERROR: $label $JOB failed after $max_attempts attempt(s); last rsync status was $rsync_status."
 }
 
-mirror_target "TARGET1" "$target1_volume" "$target1_dir"
-mirror_target "TARGET2" "$target2_volume" "$target2_dir"
+for n in $target_numbers; do
+  mirror_target "TARGET$n" "${target_volume[n]}" "${target_dir[n]}"
+done
 
 echo "Drive Mirror finished at $(date '+%Y-%m-%d %H:%M:%S')"
 [ "$attempted" -gt 0 ] || fail "No configured target volume is mounted."

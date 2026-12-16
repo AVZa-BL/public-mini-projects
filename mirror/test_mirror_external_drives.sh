@@ -1172,6 +1172,36 @@ run_mirror MIN_SOURCE_ITEMS=5 DRYRUN=1 || {
 }
 pass=$((pass + 1)); echo "ok $pass - Apple sidecars do not make an empty source look non-empty"
 
+new_case empty_target_is_unused
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/SSDport CH1/34"
+printf 'precious\n' > "$VOLUMES/SSDport CH1/34/precious.txt"
+run_mirror TARGET2_VOLUME_NAME=
+assert_file "$VOLUMES/target1/34/file.txt"
+assert_file "$VOLUMES/SSDport CH1/34/precious.txt"
+if grep -q 'TARGET2' "$CASE/output.log"; then echo "FAIL: an unused target must stay silent"; exit 1; fi
+pass=$((pass + 1)); echo "ok $pass - an empty target name is unused, not the default drive"
+
+new_case four_targets
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34" "$VOLUMES/target3/34" "$VOLUMES/target4/34"
+run_mirror TARGET3_VOLUME_NAME=target3 TARGET4_VOLUME_NAME=target4
+for n in 1 2 3 4; do assert_file "$VOLUMES/target$n/34/file.txt"; done
+grep -q 'All 4 attempted target mirror(s) completed' "$CASE/output.log" || {
+  echo "FAIL: four targets were not all attempted"; exit 1;
+}
+grep -q '^mirrors=target1=ok, target2=ok, target3=ok, target4=ok$' "$VOLUMES/source/34.mirror-version.txt" || {
+  echo "FAIL: the version record must list all four targets"; exit 1;
+}
+pass=$((pass + 1)); echo "ok $pass - four targets are mirrored and recorded"
+
+new_case duplicate_targets
+mkdir -p "$VOLUMES/target1/34"
+if run_mirror TARGET3_VOLUME_NAME=target1; then echo "FAIL: duplicate targets should be refused"; exit 1; fi
+grep -q 'TARGET1 and TARGET3 are the same folder' "$CASE/output.log" || {
+  echo "FAIL: duplicate targets were refused for another reason"; exit 1;
+}
+assert_absent "$VOLUMES/target1/34/file.txt"
+pass=$((pass + 1)); echo "ok $pass - two slots for one folder are refused"
+
 # --- append from a folder (APPEND_FROM) --------------------------------------
 
 # new_append_case NAME: $INCOMING (outside the fake /Volumes) holds two files
