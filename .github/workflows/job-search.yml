@@ -1,0 +1,36 @@
+name: Test job-search
+
+on:
+  push:
+    paths:
+      - "job-search/**"
+      - ".github/workflows/job-search.yml"
+  pull_request:
+    paths:
+      - "job-search/**"
+      - ".github/workflows/job-search.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  job-search-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check syntax
+        run: |
+          node --check job-search/radar/gen.js
+          node --check job-search/tests/render_check.js
+          node --check job-search/tests/test_job_search.js
+
+      - name: Run tests
+        run: node --test "job-search/tests/test_*.js"

@@ -1,0 +1,26 @@
+{
+  "company": "Placeholder Health",
+  "title": "Senior Product Analyst",
+  "status": "rejected",
+  "confidence": "email",
+  "applied_on": "2026-10-20",
+  "updated_on": "2026-11-12",
+  "history": [
+    {
+      "date": "2026-10-20",
+      "status": "applied",
+      "note": ""
+    },
+    {
+      "date": "2026-10-30",
+      "status": "interview",
+      "note": "Screening call"
+    },
+    {
+      "date": "2026-11-12",
+      "status": "rejected",
+      "note": "After the second round"
+    }
+  ],
+  "outcome_reason": "After the second round"
+}

@@ -8,6 +8,8 @@ as ../README.md, the repository's own files. It reports
 
   dead-link        a relative link in a Markdown or HTML file whose target is not in the published copy (a file the exclude list
                    leaves out, a folder outside meeting-transcriber/, a typo). Fragments and queries are ignored, case matters.
+                   Code inside an HTML file's <script> elements holds no links, and ./support.js in a design canvas page
+                   (*.dc.html) is served by the canvas runtime, so neither is checked.
   broken-symlink   a symbolic link whose target is missing or outside the copy (git stores only the link; the public repository
                    would hold a link to nothing).
   private-link     a URL of the private development repository (github.com/OWNER/NAME in its https, ssh, raw, API and codeload
@@ -255,6 +257,30 @@ def blank_comments(text):
     return "".join(parts)
 
 
+SCRIPT_OPEN = re.compile(r"<script\b[^>]{0,2000}>", re.I)
+SCRIPT_CLOSE = re.compile(r"</script\s*>", re.I)
+
+# A Claude design canvas page (*.dc.html) loads ./support.js, which the canvas runtime serves next to it: no file of the repository.
+CANVAS_RUNTIME_FILES = {"support.js", "./support.js"}
+
+
+def blank_script_bodies(text):
+    """The text with the body of every <script> element blanked (see blank), so that code such as `const data = x` is not read as an
+    HTML attribute. The opening tag itself, with its src, stays. Linear: a script that is never closed is blanked to the end."""
+    parts, position = [], 0
+    while True:
+        opened = SCRIPT_OPEN.search(text, position)
+        if not opened:
+            break
+        closed = SCRIPT_CLOSE.search(text, opened.end())
+        end = closed.start() if closed else len(text)
+        parts.append(text[position:opened.end()])
+        parts.append(blank(text[opened.end():end]))
+        position = end
+    parts.append(text[position:])
+    return "".join(parts)
+
+
 def prose(text):
     """Markdown with what GitHub does not render as links blanked out, keeping every line where it was: fenced code (also in block
     quotes and lists), indented code blocks (not inside a list), code spans, and HTML comments."""
@@ -302,7 +328,7 @@ def extract_links(text, is_markdown):
         cleaned = prose(text)
         found = [(m.start(1), m.group(1)) for pattern in (INLINE_DESTINATION, REFERENCE_DEFINITION, AUTOLINK) for m in pattern.finditer(cleaned)]
     else:
-        cleaned = blank_comments(text)
+        cleaned = blank_script_bodies(blank_comments(text))
         found = []
     for m in HTML_ATTRIBUTE.finditer(cleaned):
         found.append((m.start(), m.group(1) or m.group(2) or m.group(3)))
@@ -429,6 +455,8 @@ def scan(root, folder, private_repos):
             if lower.endswith((".md", ".markdown", ".html", ".htm")):
                 for number, target in extract_links(text, not lower.endswith((".html", ".htm"))):
                     if SCHEME.match(target) or target.startswith("//") or target.startswith("#"):
+                        continue
+                    if lower.endswith(".dc.html") and target in CANVAS_RUNTIME_FILES:
                         continue
                     if not link_resolves(root, path, target, listings):
                         add("dead-link", rel, number, "the link to '%s' does not lead to a file or folder of the published copy" % shown(target))

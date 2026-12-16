@@ -1,0 +1,67 @@
+{
+  "v": 3,
+  "attachments": {},
+  "boards": {
+    "JobRadar.dc.html": {
+      "h": 1060,
+      "is_interactive": true,
+      "title": "Job radar",
+      "w": 1440,
+      "x": 1520,
+      "y": 0
+    },
+    "JobRadarDark.dc.html": {
+      "h": 1060,
+      "is_interactive": true,
+      "title": "Job radar \u00b7 dark",
+      "w": 1440,
+      "x": 1520,
+      "y": 1460
+    },
+    "Main.dc.html": {
+      "h": 980,
+      "is_interactive": true,
+      "title": "Personal dashboard",
+      "w": 1440,
+      "x": 0,
+      "y": 0
+    },
+    "MainDark.dc.html": {
+      "h": 980,
+      "is_interactive": true,
+      "title": "Personal dashboard \u00b7 dark",
+      "w": 1440,
+      "x": 0,
+      "y": 1460
+    }
+  },
+  "launch": {
+    "view": "canvas"
+  },
+  "notes": {
+    "darkHeading": {
+      "kind": "title1",
+      "maxW": 2960,
+      "text": "Dark theme",
+      "w": 240,
+      "x": 0,
+      "y": 1180
+    },
+    "heading": {
+      "kind": "title1",
+      "maxW": 2960,
+      "text": "Personal dashboard & Job radar",
+      "w": 240,
+      "x": 0,
+      "y": -300
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "JobRadar.dc.html",
+    "MainDark.dc.html",
+    "JobRadarDark.dc.html"
+  ],
+  "pages": [],
+  "title": "Personal dashboard & Job radar"
+}
