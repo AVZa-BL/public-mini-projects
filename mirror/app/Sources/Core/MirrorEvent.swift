@@ -31,6 +31,8 @@ struct TransferProgress: Equatable {
     var planSize: String
     var eta: String
     var item: String
+    /// The target of a prefixed line in a parallel run; nil when the output does not say.
+    var label: String? = nil
 }
 
 enum MirrorEvent: Equatable {

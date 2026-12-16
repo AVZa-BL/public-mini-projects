@@ -7,7 +7,24 @@ struct OutputParser {
     init() {}
 
     func parse(_ raw: String) -> MirrorEvent {
-        let line = OutputParser.clean(raw)
+        let parts = OutputParser.splitJobPrefix(OutputParser.clean(raw))
+        let event = parseBody(parts.body)
+        if let label = parts.label, case .progress(var progress) = event {
+            progress.label = label
+            return .progress(progress)
+        }
+        return event
+    }
+
+    /// "TARGET2| >f+++ a" -> ("TARGET2", ">f+++ a"): the script marks unlabelled lines of parallel copies.
+    static func splitJobPrefix(_ line: String) -> (label: String?, body: String) {
+        guard line.hasPrefix("TARGET"), let bar = line.range(of: "| ") else { return (nil, line) }
+        let label = String(line[line.startIndex..<bar.lowerBound])
+        guard !label.dropFirst(6).isEmpty, label.dropFirst(6).allSatisfy({ $0.isNumber }) else { return (nil, line) }
+        return (label, String(line[bar.upperBound...]))
+    }
+
+    private func parseBody(_ line: String) -> MirrorEvent {
         if line.isEmpty { return .other(line) }
 
         if let progress = parseProgress(line) { return .progress(progress) }
