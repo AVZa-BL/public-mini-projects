@@ -8,6 +8,8 @@ struct TargetState: Equatable {
     var detail: String = ""
     /// Copy progress of this target, 0...1; nil while no percentage is known.
     var fraction: Double? = nil
+    /// True once the real transfer began; a copy with only deletions to apply has no fraction but is not scanning.
+    var transferring = false
     var planFiles: Int? = nil
     var planSize: String? = nil
     var planDeletions: Int? = nil
@@ -161,7 +163,10 @@ struct ProgressModel: Equatable {
             currentLabel = label
             phase = .transferring(label)
             let files = target(label)?.planFiles ?? 0
-            update(label) { target in target.fraction = files > 0 ? 0 : nil }
+            update(label) { target in
+                target.fraction = files > 0 ? 0 : nil
+                target.transferring = true
+            }
             if files > 0 {
                 currentFraction = 0
                 currentDetail = "Copying 0 of \(files) file(s)…"
@@ -251,7 +256,7 @@ struct ProgressModel: Equatable {
         currentLabel = followed.label
         currentFraction = followed.fraction
         currentDetail = followed.detail.isEmpty ? "\(followed.label): working…" : "\(followed.label): \(followed.detail)"
-        phase = followed.fraction == nil ? .preflight(followed.label) : .transferring(followed.label)
+        phase = followed.transferring ? .transferring(followed.label) : .preflight(followed.label)
     }
 
     /// Which of the running targets the single progress bar shows. `fraction` is nil during a preflight.

@@ -169,8 +169,9 @@ and the tests:
   `WARNING: ...` a warning, `rsync(<pid>): error: ...`, `rsync: ...` and
   `rsync error: ...` are rsync errors.
 
-In a parallel run with two or more mounted targets, any line that does not name
-its own target is prefixed `TARGETn| `.
+In a parallel run with two or more mounted targets, every line except the script's
+own labelled ones (`INFO: TARGETn …`, `WARNING:`, `ERROR:`, `SUCCESS:`, `PROGRESS:` and
+`--- … to TARGETn: …`) is prefixed `TARGETn| `; a file name that contains a label is not one.
 
 ## Files
 

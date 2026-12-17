@@ -1,6 +1,6 @@
 #!/bin/bash
 # Drive Mirror: rsync-mirror one authoritative folder from an external source
-# volume to up to two external target volumes. Designed for macOS's stock rsync
+# volume to up to four external target volumes. Designed for macOS's stock rsync
 # (openrsync on macOS 15+) and Bash 3.2. Logs go to $LOG_DIR.
 
 set -u
@@ -112,11 +112,15 @@ process_tree() {
   done
 }
 
-# The tree is listed before anything is signalled, so that nothing is orphaned first.
+# The tree is listed before anything is signalled, so that nothing is orphaned first. Listing takes time, so a
+# copy may start another process meanwhile: each job leads its own process group (set -m below), and the
+# group is signalled as well. A job that was just started, but not yet recorded in JOB_PIDS, is still in jobs -p.
 # shellcheck disable=SC2317,SC2329
 stop_jobs() {
   local pid tree=""
+  JOB_PIDS="$JOB_PIDS $(jobs -p)"
   for pid in $JOB_PIDS; do tree="$tree $(process_tree "$pid")"; done
+  for pid in $JOB_PIDS; do kill -TERM -- "-$pid" 2>/dev/null; done
   # shellcheck disable=SC2086  # One word per process ID.
   [ -z "$tree" ] || kill -TERM $tree 2>/dev/null
   for pid in $JOB_PIDS; do wait "$pid" 2>/dev/null; done
@@ -125,6 +129,7 @@ stop_jobs() {
 
 # shellcheck disable=SC2317,SC2329  # Registered below as the EXIT trap handler.
 cleanup() {
+  trap '' INT HUP TERM   # a second stop must not cut the clean-up short
   stop_jobs
   remove_write_probes
   [ -z "$RUN_TMP" ] || rm -rf "$RUN_TMP"
@@ -1168,13 +1173,15 @@ mirror_target() {
   echo "ERROR: $label $JOB failed after $max_attempts attempt(s); last rsync status was $rsync_status."
 }
 
-# Lines that name their target pass unchanged; the rest are marked, so that side-by-side copies stay readable.
+# The script's own lines name their target and pass unchanged; everything else is marked, so that side-by-side
+# copies stay readable. A file name that happens to contain the label is not the script's own line.
 prefix_lines() {
   local label=$1 line
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
     case "$line" in
-      *"$label"*) printf '%s\n' "$line" ;;
+      "INFO: $label "*|"WARNING: $label "*|"ERROR: $label "*|"PROGRESS: $label "*|"SUCCESS: $label "*|"SUCCESS (with warnings): $label "*|"--- "*" to $label: "*)
+        printf '%s\n' "$line" ;;
       *) printf '%s| %s\n' "$label" "$line" ;;
     esac
   done
@@ -1212,12 +1219,14 @@ for n in $target_numbers; do
   ! volume_is_mounted "${target_volume[n]}" || mounted=$((mounted + 1))
 done
 # Always wait for a named PID: a bare "wait" would also wait for the log's tee, which never ends first.
+# set -m gives every job its own process group; it also stops the shell closing a job's input, so say so.
+set -m
 for n in $target_numbers; do
   if [ "$PARALLEL_TARGETS" = "1" ] && [ "$mounted" -gt 1 ]; then
-    ( run_job "$n" 2>&1 | prefix_lines "TARGET$n" ) &
+    ( run_job "$n" 2>&1 | prefix_lines "TARGET$n" ) < /dev/null &
     JOB_PIDS="$JOB_PIDS $!"
   else
-    run_job "$n" &
+    run_job "$n" < /dev/null &
     JOB_PIDS=$!
     wait "$JOB_PIDS"
     JOB_PIDS=""
@@ -1225,6 +1234,7 @@ for n in $target_numbers; do
 done
 for pid in $JOB_PIDS; do wait "$pid"; done
 JOB_PIDS=""
+set +m
 for n in $target_numbers; do collect_result "$n"; done
 
 echo "Drive Mirror finished at $(date '+%Y-%m-%d %H:%M:%S')"
