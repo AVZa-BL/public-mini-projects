@@ -102,6 +102,36 @@ var single = ProgressModel(targetLabels: ["TARGET1"])
 single.apply(.targetOutcome(label: "TARGET2", outcome: .notMounted, text: "INFO: TARGET2 is not mounted; skipping: /Volumes/(none)"))
 check(single.targets.count == 1, "a label outside the configuration adds no target")
 
+// Interleaved output of parallel jobs: "TARGETn| " marks whose line it is.
+check(parser.parse("TARGET2| rsync: link failed") == .rsyncError("rsync: link failed"), "a prefixed rsync error still counts")
+check(parser.parse("TARGET2| [ 50% | 2/4 | 1 MB/2 MB | ETA 3s] >f+++++++ a") == .progress(TransferProgress(percent: 50, started: 2, planFiles: 4, doneSize: "1 MB", planSize: "2 MB", eta: "3s", item: ">f+++++++ a", label: "TARGET2")), "a prefixed progress line keeps its target")
+
+var pair = ProgressModel(targetLabels: ["TARGET1", "TARGET2"])
+for line in ["--- Mirroring to TARGET1: /Volumes/A/34 ---",
+             "--- Mirroring to TARGET2: /Volumes/B/34 ---",
+             "INFO: TARGET1 plan: 4 file(s), 2 MB to copy; 0 deletion(s).",
+             "INFO: TARGET2 plan: 4 file(s), 2 MB to copy; 0 deletion(s).",
+             "INFO: TARGET1 real transfer started at 2026-12-16 10:00:00.",
+             "INFO: TARGET2 real transfer started at 2026-12-16 10:00:00.",
+             "TARGET1| [ 80% | 4/4 | 1.6 MB/2 MB | ETA 1s] >f+++++++ a",
+             "TARGET2| [ 20% | 1/4 | 0.4 MB/2 MB | ETA 4s] >f+++++++ a"] {
+    pair.apply(parser.parse(line))
+}
+check(abs(pair.overallFraction - 0.5) < 0.001, "overall is the mean of both copies: \(pair.overallFraction)")
+check(pair.currentLabel == "TARGET1" && pair.currentFraction == 0.8, "the bar follows the copy furthest along")
+pair.apply(parser.parse("SUCCESS: TARGET1 mirror completed on attempt 1 of 3."))
+check(pair.currentLabel == "TARGET2" && pair.currentFraction == 0.2, "then the one still running")
+
+// A copy with nothing to copy but deletions to apply has no percentage; it is copying, not scanning.
+var deleting = ProgressModel(targetLabels: ["TARGET1", "TARGET2"])
+for line in ["--- Mirroring to TARGET1: /Volumes/A/34 ---",
+             "--- Mirroring to TARGET2: /Volumes/B/34 ---",
+             "INFO: TARGET1 plan: 0 file(s), 0 MB to copy; 3 deletion(s).",
+             "INFO: TARGET1 real transfer started at 2026-12-16 10:00:00."] {
+    deleting.apply(parser.parse(line))
+}
+check(deleting.currentLabel == "TARGET1" && deleting.statusText == "TARGET1: copying", "a deleting copy is not called a preflight: \(deleting.statusText)")
+
 // Configuration.
 var config = RunConfiguration(sourceName: "AZ", target1Name: "HDD 2tb", target2Name: "", subfolder: "34", dryRun: false, maxDelete: "1000", logDirectory: "/tmp/logs")
 check(config.validationProblems().isEmpty, "valid single-target configuration: \(config.validationProblems())")

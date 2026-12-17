@@ -6,6 +6,10 @@ struct TargetState: Equatable {
     var path: String = ""
     var outcome: TargetOutcome = .pending
     var detail: String = ""
+    /// Copy progress of this target, 0...1; nil while no percentage is known.
+    var fraction: Double? = nil
+    /// True once the real transfer began; a copy with only deletions to apply has no fraction but is not scanning.
+    var transferring = false
     var planFiles: Int? = nil
     var planSize: String? = nil
     var planDeletions: Int? = nil
@@ -75,12 +79,11 @@ struct ProgressModel: Equatable {
     /// 0...1 across all targets; a running target contributes its own fraction.
     var overallFraction: Double {
         if outcome != nil { return 1 }
-        let total = Double(max(targets.count, 1))
-        var running = 0.0
-        if currentLabel != nil {
-            running = min(currentFraction ?? 0.1, 0.98)
+        let done = targets.reduce(0.0) { sum, target in
+            if target.outcome.isFinal { return sum + 1 }
+            return target.outcome == .running ? sum + min(target.fraction ?? 0.1, 0.98) : sum
         }
-        var value = (Double(finishedTargetCount) + running) / total
+        var value = done / Double(max(targets.count, 1))
         if phase != .idle && value < 0.02 { value = 0.02 }
         return min(max(value, 0), 1)
     }
@@ -134,13 +137,17 @@ struct ProgressModel: Equatable {
             update(label) { target in
                 target.path = path
                 target.outcome = .running
+                target.fraction = nil
             }
             currentLabel = label
             phase = .preflight(label)
             currentFraction = nil
             currentDetail = "Preflight scan (nothing is changed yet)…"
         case .preflight(let label):
-            update(label) { target in target.outcome = .running }
+            update(label) { target in
+                target.outcome = .running
+                target.fraction = nil
+            }
             currentLabel = label
             phase = .preflight(label)
             currentFraction = nil
@@ -156,6 +163,10 @@ struct ProgressModel: Equatable {
             currentLabel = label
             phase = .transferring(label)
             let files = target(label)?.planFiles ?? 0
+            update(label) { target in
+                target.fraction = files > 0 ? 0 : nil
+                target.transferring = true
+            }
             if files > 0 {
                 currentFraction = 0
                 currentDetail = "Copying 0 of \(files) file(s)…"
@@ -169,19 +180,27 @@ struct ProgressModel: Equatable {
             currentFraction = Double(percent) / 100
             let detail = "\(progress.started) of \(progress.planFiles) file(s) · \(progress.doneSize) of \(progress.planSize) · ETA \(progress.eta)"
             currentDetail = detail
-            if let label = currentLabel {
-                update(label) { target in target.detail = detail }
+            if let label = progress.label ?? currentLabel {
+                currentLabel = label
+                update(label) { target in
+                    target.detail = detail
+                    target.fraction = Double(percent) / 100
+                }
             }
         case .transferSummary(let label, let text):
             currentFraction = 1
             currentDetail = text
-            update(label) { target in target.detail = text }
+            update(label) { target in
+                target.detail = text
+                target.fraction = 1
+            }
         case .retry(let label, let status, let attempt, let maxAttempts):
             let text = "rsync exited with status \(status) on attempt \(attempt) of \(maxAttempts); retrying"
             warnings.append("\(label): \(text)")
             currentDetail = text + "…"
             currentFraction = nil
             phase = .preflight(label)
+            update(label) { target in target.fraction = nil }
         case .targetOutcome(let label, let outcome, let text):
             update(label) { target in
                 target.outcome = outcome
@@ -226,6 +245,24 @@ struct ProgressModel: Equatable {
         case .info, .itemized:
             break
         }
+        followRunningTarget()
+    }
+
+    /// With copies running side by side the single "current target" bar has to pick one.
+    private mutating func followRunningTarget() {
+        let running = targets.filter { $0.outcome == .running }
+        guard running.count > 1 || (currentLabel == nil && !running.isEmpty) else { return }
+        guard let followed = ProgressModel.targetToFollow(running) else { return }
+        currentLabel = followed.label
+        currentFraction = followed.fraction
+        currentDetail = followed.detail.isEmpty ? "\(followed.label): working…" : "\(followed.label): \(followed.detail)"
+        phase = followed.transferring ? .transferring(followed.label) : .preflight(followed.label)
+    }
+
+    /// Which of the running targets the single progress bar shows. `fraction` is nil during a preflight.
+    static func targetToFollow(_ running: [TargetState]) -> TargetState? {
+        // The one furthest along: it is the drive that will be free first. A preflight counts as not started.
+        return running.max { ($0.fraction ?? -1) < ($1.fraction ?? -1) }
     }
 
     /// Called once the script has exited.

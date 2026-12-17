@@ -169,6 +169,9 @@ and the tests:
   `WARNING: ...` a warning, `rsync(<pid>): error: ...`, `rsync: ...` and
   `rsync error: ...` are rsync errors.
 
+In a parallel run with two or more mounted targets, any line that does not name
+its own target is prefixed `TARGETn| `.
+
 ## Files
 
 All paths are relative to the `mirror/` folder of the `public-mini-projects` repository;
