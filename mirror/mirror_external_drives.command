@@ -1,6 +1,6 @@
 #!/bin/bash
 # Drive Mirror: rsync-mirror one authoritative folder from an external source
-# volume to up to two external target volumes. Designed for macOS's stock rsync
+# volume to up to four external target volumes. Designed for macOS's stock rsync
 # (openrsync on macOS 15+) and Bash 3.2. Logs go to $LOG_DIR.
 
 set -u
