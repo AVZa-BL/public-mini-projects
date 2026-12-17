@@ -76,11 +76,11 @@ struct ContentView: View {
     /// The run on screen (or about to start) is an append rather than a mirror.
     private var isAppendRun: Bool { return runner.configuration?.isAppend ?? (settings.mode == .append) }
 
-    /// Replaces the script's TARGET1/TARGET2 labels by the drive names.
+    /// Replaces the script's TARGETn labels by the drive names.
     private func humanize(_ text: String) -> String {
         guard let config = runner.configuration else { return text }
         var result = text
-        for label in ["TARGET1", "TARGET2"] {
+        for label in config.targetLabels {
             if let name = config.volumeName(forLabel: label) {
                 result = result.replacingOccurrences(of: label, with: name)
             }
@@ -119,13 +119,27 @@ struct ContentView: View {
                             volumePicker(selection: $settings.sourceName, placeholder: "Choose the source drive…")
                         }
                     }
-                    GridRow {
-                        Text("Target 1")
-                        volumePicker(selection: $settings.target1Name, placeholder: "Choose a target drive…")
+                    ForEach(Array(settings.targets.indices), id: \.self) { index in
+                        GridRow {
+                            Text("Target \(index + 1)")
+                            HStack(spacing: 8) {
+                                volumePicker(selection: targetSelection(index), placeholder: "Choose a target drive…")
+                                if index > 0 {
+                                    Button { removeTarget(index) } label: { Image(systemName: "minus.circle") }
+                                        .buttonStyle(.borderless)
+                                        .help("Remove this target")
+                                }
+                            }
+                        }
                     }
                     GridRow {
-                        Text("Target 2")
-                        volumePicker(selection: $settings.target2Name, placeholder: "None (one target drive only)")
+                        Text("")
+                        HStack(spacing: 14) {
+                            Button("Add target") { settings.targets.append("") }
+                                .disabled(settings.targets.count >= RunConfiguration.maxTargets)
+                            Toggle("Copy to all targets at the same time", isOn: $settings.parallel)
+                                .disabled(settings.targets.count < 2)
+                        }
                     }
                     GridRow {
                         Text("Folder")
@@ -186,6 +200,16 @@ struct ContentView: View {
         }
         .labelsHidden()
         .frame(maxWidth: 380)
+    }
+
+    // Bounds-checked: SwiftUI may read a row's binding once more after the row is removed.
+    private func targetSelection(_ index: Int) -> Binding<String> {
+        return Binding(get: { index < settings.targets.count ? settings.targets[index] : "" },
+                       set: { if index < settings.targets.count { settings.targets[index] = $0 } })
+    }
+
+    private func removeTarget(_ index: Int) {
+        if index < settings.targets.count { settings.targets.remove(at: index) }
     }
 
     private func pickerOptions(selected: String) -> [String] {

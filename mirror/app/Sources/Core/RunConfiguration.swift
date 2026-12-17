@@ -4,9 +4,7 @@ import Foundation
 /// of mirror_external_drives.command. Names are the folder names under
 /// /Volumes, exactly as the script expects them.
 struct RunConfiguration: Equatable {
-    /// A volume name that cannot exist, so the script reports TARGET2 as not
-    /// mounted and skips it when only one target is wanted.
-    static let noneSentinel = "(none)"
+    static let maxTargets = 4
     static let defaultSubfolder = "34"
     static let defaultMaxDelete = "1000"
 
@@ -19,9 +17,8 @@ struct RunConfiguration: Equatable {
     }
 
     var sourceName: String
-    var target1Name: String
-    /// Empty when only one target is used.
-    var target2Name: String
+    /// One entry per target picker, in order (TARGET1...); an empty entry is a picker not chosen yet.
+    var targets: [String]
     var subfolder: String
     var dryRun: Bool
     var maxDelete: String
@@ -29,10 +26,10 @@ struct RunConfiguration: Equatable {
     var mode: Mode = .mirror
     /// The absolute folder appended from; used only in append mode.
     var appendFrom: String = ""
+    /// Copy to all targets at the same time (the script's PARALLEL_TARGETS). Declared after appendFrom.
+    var parallel: Bool = true
 
     var isAppend: Bool { mode == .append }
-
-    var usesSecondTarget: Bool { !target2Name.isEmpty }
 
     /// The source folder, as the script builds it: /Volumes/<source>/<subfolder>, or the folder appended from,
     /// without trailing slashes. A rename of an unreadable file is allowed only strictly inside it.
@@ -47,14 +44,16 @@ struct RunConfiguration: Equatable {
         return "/Volumes/\(sourceName)/\(folder)"
     }
 
-    var targetLabels: [String] { usesSecondTarget ? ["TARGET1", "TARGET2"] : ["TARGET1"] }
+    var targetLabels: [String] { targets.indices.map { "TARGET\($0 + 1)" } }
 
     func volumeName(forLabel label: String) -> String? {
-        switch label {
-        case "TARGET1": return target1Name
-        case "TARGET2": return usesSecondTarget ? target2Name : nil
-        default: return nil
-        }
+        guard let index = targetLabels.firstIndex(of: label), !targets[index].isEmpty else { return nil }
+        return targets[index]
+    }
+
+    static func storedTargets(list: [String]?, first: String?, second: String?) -> [String] {
+        let saved = list ?? [first, second].compactMap { $0 }.filter { !$0.isEmpty }
+        return saved.isEmpty ? [""] : Array(saved.prefix(maxTargets))
     }
 
     /// Empty when the configuration can be started.
@@ -65,12 +64,17 @@ struct RunConfiguration: Equatable {
         } else if sourceName.isEmpty {
             problems.append("Choose the source drive.")
         }
-        if target1Name.isEmpty { problems.append("Choose at least one target drive.") }
-        if !isAppend, !sourceName.isEmpty, sourceName == target1Name || (usesSecondTarget && sourceName == target2Name) {
+        if targets.isEmpty || targets == [""] {
+            problems.append("Choose at least one target drive.")
+        } else if targets.contains("") {
+            problems.append("Choose a drive for every target, or remove the empty one.")
+        }
+        if !isAppend, !sourceName.isEmpty, targets.contains(sourceName) {
             problems.append("The source cannot also be a target.")
         }
-        if usesSecondTarget, target1Name == target2Name {
-            problems.append("The two targets must be different drives.")
+        let chosen = targets.filter { !$0.isEmpty }
+        if Set(chosen).count != chosen.count {
+            problems.append("Targets must be different drives.")
         }
         if let problem = RunConfiguration.subfolderProblem(subfolder) { problems.append(problem) }
         if !isAppend, maxDelete != "none" {
@@ -127,15 +131,11 @@ struct RunConfiguration: Equatable {
 
     /// Environment variables added to the script's process.
     func environment() -> [String: String] {
-        return [
+        var variables = [
             // Set, even if empty, so that an APPEND_FROM inherited by the app never turns a mirror into an append.
             "APPEND_FROM": isAppend ? appendFrom : "",
             "SOURCE_VOLUME_NAME": sourceName,
             "SOURCE_SUBFOLDER": subfolder,
-            "TARGET1_VOLUME_NAME": target1Name,
-            "TARGET1_SUBFOLDER": subfolder,
-            "TARGET2_VOLUME_NAME": usesSecondTarget ? target2Name : RunConfiguration.noneSentinel,
-            "TARGET2_SUBFOLDER": subfolder,
             "DRYRUN": dryRun ? "1" : "0",
             "MAX_DELETE": isAppend ? "0" : maxDelete,
             "LOG_DIR": logDirectory,
@@ -147,5 +147,11 @@ struct RunConfiguration: Equatable {
             "MIRROR_SELECTED": "1",
             "SHOW_PROGRESS": "0",
         ]
+        for n in 1...RunConfiguration.maxTargets {
+            variables["TARGET\(n)_VOLUME_NAME"] = n <= targets.count ? targets[n - 1] : ""
+            variables["TARGET\(n)_SUBFOLDER"] = subfolder
+        }
+        variables["PARALLEL_TARGETS"] = parallel ? "1" : "0"
+        return variables
     }
 }
