@@ -1290,7 +1290,7 @@ assert_absent "$CASE/lock"
 pass=$((pass + 1)); echo "ok $pass - stopping ends every copy and releases the lock"
 
 # A copy that starts a new process while the stop is still listing the processes to end must not outlive the run.
-# The slow pgrep stands for a long listing; the stub starts its late child once its own children were listed.
+# PLATFORM_NAME=Linux skips the pty wrapper, whose closing pty would end the late child by itself. The slow pgrep stands for a long listing; the stub starts its late child once its own children were listed.
 new_case stop_catches_late_child
 mkdir -p "$VOLUMES/target1/34" "$CASE/bin"
 real_pgrep=$(command -v pgrep)
@@ -1312,7 +1312,7 @@ wait
 EOF
 chmod +x "$CASE/bin/pgrep" "$CASE/late-rsync"
 : > "$CASE/late-pids"
-run_mirror TARGET2_VOLUME_NAME= RSYNC_BIN="$CASE/late-rsync" PATH="$CASE/bin:$PATH" STUB_PID="$CASE/stub-pid" \
+run_mirror TARGET2_VOLUME_NAME= PLATFORM_NAME=Linux RSYNC_BIN="$CASE/late-rsync" PATH="$CASE/bin:$PATH" STUB_PID="$CASE/stub-pid" \
   LISTED="$CASE/listed" LATE_PIDS="$CASE/late-pids" &
 runner=$!
 for _ in $(seq 100); do [ -s "$CASE/stub-pid" ] && break; sleep 0.1; done
