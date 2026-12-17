@@ -177,8 +177,7 @@ root) runs with `mirror/` as its working directory.
 
 - `mirror_external_drives.command` — production macOS script. Its default
   drive assignment (source `SSDport CH1`, mirrors `HDD 2tb` and `AZ`) must not
-  be hand-edited: commenting out TARGET2 lines leaves `mirror_target "TARGET2"`
-  referencing unset variables and the script aborts under `set -u`.
+  be hand-edited. Targets are numbered 1-4; an empty name leaves a slot unused.
 - `select_source_and_mirror.command` — menu that lets the user pick which of
   the three drives is the source (or `SOURCE_CHOICE`/drive name), the other
   two becoming the mirrors, then runs the production script with
