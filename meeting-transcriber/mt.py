@@ -4029,6 +4029,17 @@ MADE_UP_MEDIA = [re.compile(p, re.I) for p in (
     r"^[\W_]*inscreva\W*se\W+no\W+meu\W+canal[\W_]*$",
     # nu uitati sa da-ti like si subscribe
     r"^[\W_]*nu\W+uita[tț]i\W+s[aă]\W+(?:da\W*[tț]i|dați)\W+like\W+(?:și|si)\W+subscribe[\W_]*$",
+    # Romanian, made up on noise in real recordings (1.16.0; ș and ț are written with a comma below or a cedilla, or
+    # left out): Nu uitați să vă abonați la canalul meu; Abonați-vă la canalul meu (bare or 'la canal':
+    # MADE_UP_DOUBTFUL)
+    r"^[\W_]*(?:nu\W+uita[tțţ]i\W+s[aă]\W+v[aă]\W+abona[tțţ]i|abona[tțţ]i\W*v[aă])\W+la\W+canalul\W+meu[\W_]*$",
+    # (Să) vă mulțumim / mulțumesc pentru vizionare; Mulțumim / Mulțumit / Mulțumesc pentru vizionare; Așa o să vă
+    # mulțumim pentru vizionare (the 'thanks for watching' of a video)
+    r"^[\W_]*(?:a[sșş]a\W+o\W+s[aă]\W+)?(?:(?:s[aă]\W+)?v[aă]\W+mul[tțţ]um(?:im|esc)|mul[tțţ]um(?:im|it|esc))\W+(?:mult\W+|frumos\W+)?pentru\W+vizionare[\W_]*$",
+    # Să ne vedem la următoarea (mea) rețetă (a cooking video's outro)
+    r"^[\W_]*s[aă]\W+ne\W+vedem\W+la\W+urm[aă]toarea\W+(?:mea\W+)?re[tțţ]e[tțţ][aă][\W_]*$",
+    # Nu uitați să dați (un) like, să lăsați un comentariu și să distribuiți (acest material) video
+    r"^[\W_]*nu\W+uita[tțţ]i\W+s[aă]\W+(?:da\W*[tțţ]i|da[tțţ]i)\W+(?:un\W+)?like(?:\W+(?:[sșş]i\W+)?(?:s[aă]\W+)?(?:l[aă]sa[tțţ]i\W+un\W+comentariu|distribui[tțţ]i(?:\W+acest\W+(?:material\W+)?video)?|subscribe)){1,3}[\W_]*$",
     # Dziękuję/Dzięki za oglądanie ('za uwagę' is said in meetings: MADE_UP_DOUBTFUL)
     r"^[\W_]*dzi[ęe]k(?:uj[ęe]|i)\W+za\W+(?:oglądanie|obejrzenie)[\W_]*$",
     # Subskrybuj mój kanał (bare or 'nasz kanał': MADE_UP_DOUBTFUL)
@@ -4126,6 +4137,8 @@ MADE_UP_DOUBTFUL = [re.compile(p, re.I) for p in (
     r"^[\W_]*(?:iscriviti|non\W+dimenticare\W+di\W+iscriverti)(?:\W+al\W+canale)?[\W_]*$",
     r"^[\W_]*inscreva\W*se\W+no\W+canal[\W_]*$",
     r"^[\W_]*(?:za)?subskrybuj(?:\W+nasz\W+kanał)?[\W_]*$",
+    # Romanian: Nu uitați să vă abonați (la canal); Abonați-vă (la canal) ('la canalul meu': MADE_UP_MEDIA)
+    r"^[\W_]*(?:nu\W+uita[tțţ]i\W+s[aă]\W+v[aă]\W+abona[tțţ]i|abona[tțţ]i\W*v[aă])(?:\W+la\W+canal)?[\W_]*$",
 )]
 # Phrases a meeting says as well, first listed in 1.11.4: dropped like MADE_UP_DOUBTFUL only with a sign that nobody said
 # them, but never for coming again: several people on one track say "See you tomorrow." at the end of a call.
@@ -4161,7 +4174,10 @@ MADE_UP_SHORT = [re.compile(p, re.I) for p in (
     r"^[\W_]*(?:muito\W+)?obrigad[oa][\W_]*$",
     r"^[\W_]*merci(?:\W+beaucoup)?[\W_]*$",
     r"^[\W_]*grazie(?:\W+mille)?[\W_]*$",
-    r"^[\W_]*(?:bye|bye\W+bye|tschüss|(?:всем\W+)?пока|пока\W+пока|до\W+свидания|до\W+побачення|бувайте)[\W_]*$",
+    # Romanian: (Să) (vă) mulțumim / mulțumesc (frumos / mult); Mersi (mult / frumos)
+    r"^[\W_]*(?:(?:s[aă]\W+)?v[aă]\W+)?mul[tțţ]um(?:im|esc)(?:\W+(?:frumos|mult|foarte\W+mult))?[\W_]*$",
+    r"^[\W_]*mersi(?:\W+(?:mult|frumos))?[\W_]*$",
+    r"^[\W_]*(?:bye|bye\W+bye|tschüss|(?:всем\W+)?пока|пока\W+пока|до\W+свидания|до\W+побачення|бувайте|la\W+revedere)[\W_]*$",
     r"^[\W_]*(?:музыка|musik|music)[\W_]*$",
 )]
 # A whole line of sound captions in brackets or asterisks: [Music], [APPLAUSE], (Musik), * Musik *, *Klopfen*, ♪♪, ♪ Musik ♪
@@ -4177,6 +4193,56 @@ MADE_UP_CAPTION = re.compile(r"^\s*(?:(?:[\[(*]\s*[^\[\]()*♪]{1,40}?\s*[\])*]|
 # the end of Whisper's 30 s window (5.8-29 s past the audio in the 1.11.4 harvest and noise runs); real words of a
 # 1-1.4 s chunk can end at a round second after it (up to 1.62 s past the audio measured: 'барсук' on a 1.37 s chunk).
 OVERHANG_S = 5.0
+# A line this short or shorter (end - t, with an end given) has no duration: Whisper put two equal time stamps around
+# it. In ten real recordings (1.16.0) all 10 such lines were made up (lone symbols, stray words); a spoken word takes
+# longer.
+NO_DURATION_S = 0.05
+# A decode loop: the same 1 to LOOP_WORDS words LOOP_TIMES times or more in a row is cut to LOOP_KEEP copies and " …".
+# In those recordings 7 lines had such a run: 4 made up, 1 a chant really sung in a video (it keeps its 3 copies), 2
+# unsure. "No, no, no, no" (4 times) is real speech and stays.
+LOOP_TIMES = 8
+LOOP_KEEP = 3
+LOOP_WORDS = 4
+
+
+def _has_word(text):
+    """Whether the text holds a letter or a digit (Python's \\w without '_', after NFKC): a line of punctuation, symbols
+    or a lone combining mark ('!', "'", '%', '?????', '\u0301') is nothing anybody said."""
+    return re.search(r"[^\W_]", unicodedata.normalize("NFKC", text)) is not None
+
+
+def _no_duration(line):
+    """Whether the line has an end and lasts NO_DURATION_S or less (`end` missing or 0 is not known, as elsewhere)."""
+    end = line.get("end")
+    return bool(end) and end - line["t"] <= NO_DURATION_S
+
+
+def _cut_loops(text):
+    """The text with every decode loop (LOOP_TIMES or more copies in a row of the same 1 to LOOP_WORDS words) cut to
+    LOOP_KEEP copies and a word "…"; the text itself when there is none. Words are split at white space (str.split) and
+    compared by their letters and digits, case folded (NFKC, str.casefold, Python's \\w): "God, God. god" are three
+    copies of one word; a word with no letter or digit never starts a copy. A cut line's words are joined by one space.
+    Cutting again changes nothing ("…" has no letter, so the copies before it stay at LOOP_KEEP)."""
+    words = text.split()
+    keys = ["".join(re.findall(r"[^\W_]", unicodedata.normalize("NFKC", w).casefold())) for w in words]
+    out, i, cut = [], 0, False
+    while i < len(words):
+        for n in range(1, LOOP_WORDS + 1):
+            gram = keys[i:i + n]
+            if len(gram) < n or not all(gram):
+                continue
+            k = 1
+            while keys[i + k * n:i + (k + 1) * n] == gram:
+                k += 1
+            if k >= LOOP_TIMES:
+                out += words[i:i + n * LOOP_KEEP] + ["…"]
+                i += n * k
+                cut = True
+                break
+        else:
+            out.append(words[i])
+            i += 1
+    return " ".join(out) if cut else text
 
 
 def _made_up_kind(sentence):
@@ -4254,13 +4320,18 @@ def made_up(line, alone=True, audio_end=None, context="media"):
     audio_end: where the audio of its chunk (or piece) ends, in seconds (None: not known, as for a checkpoint's lines);
     context: "recording" (a recording or a call: a video's outro or channel plug is dropped by its text) or "media" (an
     imported file, which may be such a video: only with a sign that nobody said it). A meeting's outro and a short thanks
-    are never dropped by their text alone."""
+    are never dropped by their text alone. In every context a line without a letter or digit (_has_word) and a line
+    without duration (_no_duration) are made up."""
     outro = ("media", "doubtful", "meeting")
     text = line.get("text") or ""
     kinds = _sentence_kinds(text)
     whole = _made_up_kind(text)
     if whole == "always" or (all(k in ("always", "media") for k in kinds) and "always" in kinds):
         return "a subtitle credit"
+    if not _has_word(text):
+        return "no letter or digit"
+    if _no_duration(line):
+        return "no duration"
     media = whole == "media" or all(k == "media" for k in kinds)
     if context == "recording" and media:
         return "a video's outro or channel plug"
@@ -4300,9 +4371,9 @@ def _trim_credits(text, over=False, recording=False):
 
 
 def screen_made_up(lines, audio_end=None, context="media"):
-    """The lines of one chunk (or piece), with those Whisper made up on noise marked (`made_up`: why) and credit
-    sentences trimmed off the ends of real ones. The marked lines are kept in the checkpoint (they are counted at the
-    end) but never shown, translated or written. audio_end: where the chunk's audio ends, in seconds (decode_chunk
+    """The lines of one chunk (or piece), with those Whisper made up on noise marked (`made_up`: why), credit
+    sentences trimmed off the ends of real ones and decode loops cut (_cut_loops). The marked lines are kept in the
+    checkpoint (they are counted at the end) but never shown, translated or written. audio_end: where the chunk's audio ends, in seconds (decode_chunk
     passes it; see made_up). The values only a fresh decode has (_lp, _temp, _cr) are removed. Running it again on the
     same lines changes nothing."""
     spoken = [l for l in lines if "text" in l]
@@ -4311,7 +4382,7 @@ def screen_made_up(lines, audio_end=None, context="media"):
             continue
         why = made_up(line, alone=len(spoken) == 1, audio_end=audio_end, context=context)
         if not why:
-            trimmed = _trim_credits(line["text"], _overhangs(line, audio_end), context == "recording")
+            trimmed = _cut_loops(_trim_credits(line["text"], _overhangs(line, audio_end), context == "recording"))
             if trimmed != line["text"]:                # what is left is screened too ('Спасибо.' timed 28 s past its audio)
                 line["text"] = trimmed
                 why = made_up(line, alone=len(spoken) == 1, audio_end=audio_end, context=context)

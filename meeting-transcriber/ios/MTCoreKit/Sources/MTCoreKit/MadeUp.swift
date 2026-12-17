@@ -5,7 +5,8 @@ import Foundation
 // the logic is ported here: _made_up_kind (mt.py:3800-3817), _sentences (3820-3830), _sentence_kinds (3833-3840),
 // _stretched (3843-3852), _overhangs (3855-3858), _failed (3861-3867), made_up (3870-3896), _trim_credits
 // (3899-3917), screen_made_up (3920-3941), outro_key and is_outro (3948-3956), drop_repeated_outros (3962-3970),
-// mark_repeated_outros (3973-3998), and the final pass of transcribe_lines (2261-2264, 2297-2301).
+// mark_repeated_outros (3973-3998), and the final pass of transcribe_lines (2261-2264, 2297-2301). Added in 1.16.0:
+// _has_word (mt.py:4208-4211), _no_duration (4214-4217) and _cut_loops (4220-4245).
 //
 // Matching follows made_up.json's "flags": the text matched is the match key (NFKC, runs of white space made one
 // space, ends trimmed, U+0130 and U+0131 read as "i", U+00DF and U+1E9E as U+E000), and every pattern of "lists" is
@@ -34,12 +35,17 @@ public struct MadeUpConstants: Sendable, Equatable, Decodable {
     public let failedCompression: Double
     public let repeatTimes: Int
     public let lowConf: Double
+    public let noDurationS: Double
+    public let loopTimes: Int
+    public let loopKeep: Int
+    public let loopWords: Int
 
     enum CodingKeys: String, CodingKey {
         case overhangS = "overhang_s", stretchedMinS = "stretched_min_s", stretchedFactor = "stretched_factor"
         case lettersPerS = "letters_per_s", widePerS = "wide_per_s", wideChars = "wide_chars"
         case failedLogprob = "failed_logprob", failedCompression = "failed_compression"
         case repeatTimes = "repeat_times", lowConf = "low_conf"
+        case noDurationS = "no_duration_s", loopTimes = "loop_times", loopKeep = "loop_keep", loopWords = "loop_words"
     }
 }
 
@@ -82,6 +88,8 @@ public struct MadeUpRules: Sendable {
     static let initialGuard = #"(?:^|\s)\w$"#
     static let wideChars = #"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]"#
     static let order = ["caption|always", "media", "doubtful", "meeting", "short"]
+    static let wordChar = #"[^\W_]"#
+    static let loopSplit = "str.split"
 
     public init(data: Data) throws {
         struct File: Decodable {
@@ -91,6 +99,8 @@ public struct MadeUpRules: Sendable {
             let order: [String]
             let sentence_split: String
             let initial_guard: String
+            let word_char: String
+            let loop_split: String
             let constants: MadeUpConstants
             let digest: String
         }
@@ -98,6 +108,8 @@ public struct MadeUpRules: Sendable {
         guard file.schema == 1 else { throw Problem.schema(file.schema) }
         guard file.sentence_split == Self.sentenceSplit else { throw Problem.ruleChanged("sentence_split") }
         guard file.initial_guard == Self.initialGuard else { throw Problem.ruleChanged("initial_guard") }
+        guard file.word_char == Self.wordChar else { throw Problem.ruleChanged("word_char") }
+        guard file.loop_split == Self.loopSplit else { throw Problem.ruleChanged("loop_split") }
         guard file.constants.wideChars == Self.wideChars else { throw Problem.ruleChanged("wide_chars") }
         let order = file.order.map { String($0.split(separator: " ").first ?? "") }
         guard order == Self.order else { throw Problem.ruleChanged("order") }
@@ -275,7 +287,66 @@ public struct MadeUpRules: Sendable {
         return (line.compression ?? 0.0) > constants.failedCompression
     }
 
-    /// made_up (mt.py:3870-3896): why a spoken line is one Whisper made up on noise, or nil.
+    /// _has_word (mt.py): a letter or a digit (made_up.json "word_char": Python's \w without "_") after NFKC. A line of
+    /// punctuation, symbols or a lone combining mark is nothing anybody said.
+    static func hasWord(_ text: String) -> Bool {
+        text.precomposedStringWithCompatibilityMapping.unicodeScalars.contains { PyText.isWord($0) && $0 != "_" }
+    }
+
+    /// _no_duration (mt.py): an end (nil or 0 is not known, as in `endOf`) and no more than noDurationS after `t`.
+    func noDuration(_ line: TranscriptLine) -> Bool {
+        guard let end = line.end, end != 0 else { return false }
+        return end - (line.t ?? 0) <= constants.noDurationS
+    }
+
+    /// _cut_loops (mt.py): every decode loop (loopTimes or more copies in a row of the same 1 to loopWords words) cut to
+    /// loopKeep copies and a word "…"; the text itself when there is none. Words are split at white space as Python's
+    /// str.split() (made_up.json "loop_split") and compared by their letters and digits, case folded (NFKC, then
+    /// str.casefold, then "word_char"); a word with no letter or digit never starts a copy. A cut line's words are joined
+    /// by one space. Cutting again changes nothing.
+    public func cutLoops(_ text: String) -> String {
+        let s = Array(text.unicodeScalars)
+        var words: [String] = []
+        var i = 0
+        while i < s.count {
+            while i < s.count, PyText.isSpace(s[i]) { i += 1 }
+            let start = i
+            while i < s.count, !PyText.isSpace(s[i]) { i += 1 }
+            if i > start { words.append(PyText.string(s[start..<i])) }
+        }
+        let keys: [[Unicode.Scalar]] = words.map { word in
+            CaseFold.fold(word.precomposedStringWithCompatibilityMapping).filter { PyText.isWord($0) && $0 != "_" }
+        }
+        let k = constants
+        var out: [String] = []
+        var cut = false
+        var at = 0
+        nextWord: while at < words.count {
+            for n in stride(from: 1, through: k.loopWords, by: 1) {
+                guard at + n <= keys.count else { continue }
+                let gram = keys[at..<at + n]
+                if gram.contains(where: { $0.isEmpty }) { continue }
+                var copies = 1
+                while at + (copies + 1) * n <= keys.count,
+                      keys[at + copies * n..<at + (copies + 1) * n].elementsEqual(gram) {
+                    copies += 1
+                }
+                if copies >= k.loopTimes {
+                    out += words[at..<min(at + n * k.loopKeep, words.count)]
+                    out.append("…")
+                    at += n * copies
+                    cut = true
+                    continue nextWord
+                }
+            }
+            out.append(words[at])
+            at += 1
+        }
+        return cut ? out.joined(separator: " ") : text
+    }
+
+    /// made_up (mt.py:3870-3896): why a spoken line is one Whisper made up on noise, or nil. In every context a line
+    /// without a letter or digit (`hasWord`) and a line without duration (`noDuration`) are made up.
     public func madeUp(_ line: TranscriptLine, alone: Bool = true, audioEnd: Double? = nil,
                        context: ScreenContext = .media) -> String? {
         let outro: [MadeUpKind] = [.media, .doubtful, .meeting]
@@ -285,6 +356,8 @@ public struct MadeUpRules: Sendable {
         if whole == .always || (kinds.allSatisfy { $0 == .always || $0 == .media } && kinds.contains(.always)) {
             return "a subtitle credit"
         }
+        if !Self.hasWord(text) { return "no letter or digit" }
+        if noDuration(line) { return "no duration" }
         let media = whole == .media || kinds.allSatisfy { $0 == .media }
         if context == .recording && media { return "a video's outro or channel plug" }
         let over = overhangs(line, audioEnd: audioEnd)
@@ -324,7 +397,8 @@ public struct MadeUpRules: Sendable {
     }
 
     /// screen_made_up (mt.py:3920-3941): the lines of one chunk (or piece), with those Whisper made up marked
-    /// (`madeUp`: why) and credit sentences trimmed off real ones. audioEnd: where the chunk's audio ends, in seconds
+    /// (`madeUp`: why), credit sentences trimmed off real ones and decode loops cut (`cutLoops`). audioEnd: where the
+    /// chunk's audio ends, in seconds
     /// (nil: not known, as for a checkpoint's lines). The engine's values (logprob, temperature, compression) are
     /// removed. Screening again changes nothing.
     public func screen(_ lines: [TranscriptLine], audioEnd: Double? = nil, context: ScreenContext = .media)
@@ -336,7 +410,8 @@ public struct MadeUpRules: Sendable {
             if let mark = out[i].madeUp, !mark.isEmpty { continue }
             var why = madeUp(out[i], alone: alone, audioEnd: audioEnd, context: context)
             if why == nil, let text = out[i].text {
-                let trimmed = trimCredits(text, over: overhangs(out[i], audioEnd: audioEnd), recording: context == .recording)
+                let trimmed = cutLoops(trimCredits(text, over: overhangs(out[i], audioEnd: audioEnd),
+                                                   recording: context == .recording))
                 if !PyText.same(trimmed, text) {            // what is left is screened too
                     out[i].text = trimmed
                     why = madeUp(out[i], alone: alone, audioEnd: audioEnd, context: context)

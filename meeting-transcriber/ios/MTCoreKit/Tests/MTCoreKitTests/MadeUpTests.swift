@@ -20,13 +20,13 @@ final class MadeUpTests: XCTestCase {
         XCTAssertEqual(rules.constants.lowConf, LanguageRule.lowConf)
         XCTAssertEqual(MadeUpRules.repeatedOutro, Fixtures.core["constants"]["repeated_outro"].string)
         let counts: [MadeUpKind: Int] = rules.lists.mapValues { $0.count }
-        let want: [MadeUpKind: Int] = [.always: 36, .media: 67, .doubtful: 14, .meeting: 10, .short: 11]
+        let want: [MadeUpKind: Int] = [.always: 36, .media: 71, .doubtful: 15, .meeting: 10, .short: 13]
         XCTAssertEqual(counts, want)
     }
 
     func testEveryMadeUpVector() {
         let vectors = Fixtures.madeUpVectors.array
-        XCTAssertEqual(vectors.count, 419)
+        XCTAssertEqual(vectors.count, 498)
         var failures: [String] = []
         for v in vectors {
             let text = v["text"].string!
@@ -50,7 +50,7 @@ final class MadeUpTests: XCTestCase {
 
     func testMatchKey() {
         let vectors = core["match_key"].array
-        XCTAssertEqual(vectors.count, 419)
+        XCTAssertEqual(vectors.count, 498)
         for v in vectors { assertSameText(rules.matchKey(v["text"].string!), v["key"].string, "\(v["text"])") }
     }
 
@@ -73,7 +73,7 @@ final class MadeUpTests: XCTestCase {
 
     func testOutroKey() {
         let vectors = core["outro_key"].array
-        XCTAssertEqual(vectors.count, 419)
+        XCTAssertEqual(vectors.count, 498)
         for v in vectors {
             let line = TranscriptLine(t: 0, lang: "ru", conf: 1, text: v["text"].string!)
             assertSameText(rules.outroKey(v["text"].string!), v["key"].string, "\(v["text"])")
@@ -95,7 +95,7 @@ final class MadeUpTests: XCTestCase {
 
     func testTrimCredits() {
         let vectors = core["trim"].array
-        XCTAssertEqual(vectors.count, 15)
+        XCTAssertEqual(vectors.count, 26)
         for v in vectors {
             let text = v["text"].string!
             let kinds = JSONValue.array(rules.sentenceKinds(text).map { JSONValue.optional($0?.rawValue) })
@@ -107,6 +107,49 @@ final class MadeUpTests: XCTestCase {
                                    "\(v["text"]) \(key)")
                 }
             }
+        }
+    }
+
+    func testCutLoops() {
+        let vectors = core["cut_loops"].array
+        XCTAssertEqual(vectors.count, 498)
+        var cut = 0
+        for v in vectors {
+            let got = rules.cutLoops(v["text"].string!)
+            assertSameText(got, v["cut"].string, "\(v["text"])")
+            assertSameText(rules.cutLoops(got), got, "cutting again: \(v["text"])")
+            if !PyText.same(got, v["text"].string!) { cut += 1 }
+        }
+        XCTAssertGreaterThanOrEqual(cut, 9)
+    }
+
+    func testALoopIsCutToThreeCopiesAndRealRepetitionStays() {
+        XCTAssertEqual(rules.cutLoops(String(repeating: "Go, go, go! ", count: 3)), "Go, go, go! …")
+        XCTAssertEqual(rules.cutLoops("No, no, no, no."), "No, no, no, no.")
+        XCTAssertEqual(rules.cutLoops(Array(repeating: "la", count: 7).joined(separator: " ")),
+                       Array(repeating: "la", count: 7).joined(separator: " "))
+        // A copy is compared by its letters and digits, case folded; a word without any never starts one.
+        XCTAssertEqual(rules.cutLoops("Ich sage: " + Array(repeating: "STRAẞE, straße.", count: 8).joined(separator: " ")),
+                       "Ich sage: STRAẞE, straße. STRAẞE, …")
+        XCTAssertEqual(rules.cutLoops(Array(repeating: "—", count: 12).joined(separator: " ")),
+                       Array(repeating: "—", count: 12).joined(separator: " "))
+        // Python's str.split: U+001F and U+3000 split words, U+200B does not.
+        XCTAssertEqual(rules.cutLoops(Array(repeating: "da", count: 8).joined(separator: "\u{1F}")), "da da da …")
+        XCTAssertEqual(rules.cutLoops(Array(repeating: "da", count: 8).joined(separator: "\u{200B}")),
+                       Array(repeating: "da", count: 8).joined(separator: "\u{200B}"))
+    }
+
+    func testALineWithoutALetterOrDigitOrWithoutDurationIsMadeUp() {
+        for text in ["!", "'", "%", "?????", "\u{301}", "…", "♥ ♥"] {
+            XCTAssertEqual(rules.madeUp(said(text), context: .media), "no letter or digit", text)
+            XCTAssertEqual(rules.madeUp(said(text), context: .recording), "no letter or digit", text)
+        }
+        for text in ["A", "5", "²", "Да!"] { XCTAssertNil(rules.madeUp(said(text), alone: false), text) }
+        let vectors = core["duration"].array
+        XCTAssertEqual(vectors.count, 10)
+        for v in vectors {
+            let line = TranscriptLine(t: v["t"].double, end: v["end"].double, lang: "ru", conf: 0.9, text: "Да.")
+            XCTAssertEqual(JSONValue.optional(rules.madeUp(line, alone: false)), v["made_up"], "\(v)")
         }
     }
 
@@ -192,11 +235,14 @@ final class MadeUpTests: XCTestCase {
     }
 
     func testAHandPortedRuleThatChangedStopsTheLoad() throws {
-        var file = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: Fixtures.url("made_up.json"))).object
-        file["sentence_split"] = .string("[.!?]+\\s+")
-        let data = try JSONSerialization.data(withJSONObject: file.mapValues(Self.plain))
-        XCTAssertThrowsError(try MadeUpRules(data: data)) { error in
-            XCTAssertEqual(error as? MadeUpRules.Problem, .ruleChanged("sentence_split"))
+        let original = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: Fixtures.url("made_up.json"))).object
+        for (key, changed) in [("sentence_split", "[.!?]+\\s+"), ("word_char", "\\w"), ("loop_split", "re.split")] {
+            var file = original
+            file[key] = .string(changed)
+            let data = try JSONSerialization.data(withJSONObject: file.mapValues(Self.plain))
+            XCTAssertThrowsError(try MadeUpRules(data: data)) { error in
+                XCTAssertEqual(error as? MadeUpRules.Problem, .ruleChanged(key))
+            }
         }
     }
 

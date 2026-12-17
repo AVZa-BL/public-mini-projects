@@ -26,8 +26,8 @@ class MadeUpTest {
         assertEquals(LanguageRule.LOW_CONF, rules.constants.lowConf)
         assertEquals(Fixtures.core["constants"]["repeated_outro"].string, MadeUpRules.REPEATED_OUTRO)
         assertEquals(
-            mapOf(MadeUpKind.ALWAYS to 36, MadeUpKind.MEDIA to 67, MadeUpKind.DOUBTFUL to 14, MadeUpKind.MEETING to 10,
-                  MadeUpKind.SHORT to 11),
+            mapOf(MadeUpKind.ALWAYS to 36, MadeUpKind.MEDIA to 71, MadeUpKind.DOUBTFUL to 15, MadeUpKind.MEETING to 10,
+                  MadeUpKind.SHORT to 13),
             rules.listSizes,
         )
         assertEquals(RegexEngine.JVM, RegexEngine.current())          // a desktop JVM, not "The Android Project"
@@ -36,7 +36,7 @@ class MadeUpTest {
     @Test
     fun everyMadeUpVector() {
         val vectors = Fixtures.madeUpVectors.array
-        assertEquals(419, vectors.size)
+        assertEquals(498, vectors.size)
         val failures = ArrayList<String>()
         var cases = 0
         for (v in vectors) {
@@ -57,14 +57,14 @@ class MadeUpTest {
                 }
             }
         }
-        assertEquals(419 * 8, cases)
+        assertEquals(498 * 8, cases)
         assertNoFailures(failures)
     }
 
     @Test
     fun matchKey() {
         val vectors = core["match_key"].array
-        assertEquals(419, vectors.size)
+        assertEquals(498, vectors.size)
         assertNoFailures(vectors.mapNotNull { v ->
             val got = rules.matchKey(v["text"].string!!)
             if (got != v["key"].string) "${v["text"]}: $got" else null
@@ -93,7 +93,7 @@ class MadeUpTest {
     @Test
     fun outroKey() {
         val vectors = core["outro_key"].array
-        assertEquals(419, vectors.size)
+        assertEquals(498, vectors.size)
         assertNoFailures(vectors.mapNotNull { v ->
             val text = v["text"].string!!
             val key = rules.outroKey(text)
@@ -120,7 +120,7 @@ class MadeUpTest {
     @Test
     fun trimCredits() {
         val vectors = core["trim"].array
-        assertEquals(15, vectors.size)
+        assertEquals(26, vectors.size)
         for (v in vectors) {
             val text = v["text"].string!!
             assertEquals(v["sentence_kinds"], Json.Arr(rules.sentenceKinds(text).map { Json.of(it?.id) }), text)
@@ -130,6 +130,53 @@ class MadeUpTest {
                     assertEquals(v["trimmed"][key].string, rules.trimCredits(text, over, recording), "$text $key")
                 }
             }
+        }
+    }
+
+    @Test
+    fun cutLoops() {
+        val vectors = core["cut_loops"].array
+        assertEquals(498, vectors.size)
+        var cut = 0
+        assertNoFailures(vectors.mapNotNull { v ->
+            val text = v["text"].string!!
+            val got = rules.cutLoops(text)
+            if (got != text) cut++
+            when {
+                got != v["cut"].string -> "$text: $got"
+                rules.cutLoops(got) != got -> "cutting again: $text"
+                else -> null
+            }
+        })
+        assertTrue(cut >= 9, "$cut lines cut")
+    }
+
+    @Test
+    fun aLoopIsCutToThreeCopiesAndRealRepetitionStays() {
+        assertEquals("Go, go, go! …", rules.cutLoops("Go, go, go! ".repeat(3)))
+        assertEquals("No, no, no, no.", rules.cutLoops("No, no, no, no."))
+        assertEquals(List(7) { "la" }.joinToString(" "), rules.cutLoops(List(7) { "la" }.joinToString(" ")))
+        // A copy is compared by its letters and digits, case folded; a word without any never starts one.
+        assertEquals("Ich sage: STRAẞE, straße. STRAẞE, …",
+                     rules.cutLoops("Ich sage: " + List(8) { "STRAẞE, straße." }.joinToString(" ")))
+        assertEquals(List(12) { "—" }.joinToString(" "), rules.cutLoops(List(12) { "—" }.joinToString(" ")))
+        // Python's str.split: U+001F and U+3000 split words, U+200B does not.
+        assertEquals("da da da …", rules.cutLoops(List(8) { "da" }.joinToString("\u001F")))
+        assertEquals(List(8) { "da" }.joinToString("\u200B"), rules.cutLoops(List(8) { "da" }.joinToString("\u200B")))
+    }
+
+    @Test
+    fun aLineWithoutALetterOrDigitOrWithoutDurationIsMadeUp() {
+        for (text in listOf("!", "'", "%", "?????", "\u0301", "…", "♥ ♥")) {
+            assertEquals("no letter or digit", rules.madeUp(said(text), context = ScreenContext.MEDIA), text)
+            assertEquals("no letter or digit", rules.madeUp(said(text), context = ScreenContext.RECORDING), text)
+        }
+        for (text in listOf("A", "5", "²", "Да!")) assertNull(rules.madeUp(said(text), alone = false), text)
+        val vectors = core["duration"].array
+        assertEquals(10, vectors.size)
+        for (v in vectors) {
+            val line = TranscriptLine(t = v["t"].double, end = v["end"].double, lang = "ru", conf = 0.9, text = "Да.")
+            assertEquals(v["made_up"], Json.of(rules.madeUp(line, alone = false)), v.write())
         }
     }
 
@@ -218,9 +265,12 @@ class MadeUpTest {
     @Test
     fun aHandPortedRuleThatChangedStopsTheLoad() {
         val text = Fixtures.file("made_up.json").readText(Charsets.UTF_8)
-        val changed = (Json.parse(text) as Json.Obj).let { Json.Obj(it.fields + ("sentence_split" to Json.Str("[.!?]+\\s+"))) }
-        val e = assertThrows(MadeUpException::class.java) { MadeUpRules.parse(changed.write(), RegexEngine.JVM) }
-        assertEquals("rule changed: sentence_split", e.message)
+        val original = Json.parse(text) as Json.Obj
+        for ((key, value) in listOf("sentence_split" to "[.!?]+\\s+", "word_char" to "\\w", "loop_split" to "re.split")) {
+            val changed = Json.Obj(original.fields + (key to Json.Str(value)))
+            val e = assertThrows(MadeUpException::class.java) { MadeUpRules.parse(changed.write(), RegexEngine.JVM) }
+            assertEquals("rule changed: $key", e.message)
+        }
     }
 
     @Test

@@ -537,7 +537,8 @@ class FakeWhisper:
         decoded = language or detected
         self.calls.append((chunk + 1, language, decoded))
         info = SimpleNamespace(language=decoded, language_probability=probs[decoded], all_language_probs=list(probs.items()))
-        return iter([SimpleNamespace(start=0.0, text=f" chunk{chunk + 1}-{decoded}")]), info
+        # a faster-whisper Segment always has an end; a line without duration is one Whisper made up (mt._no_duration)
+        return iter([SimpleNamespace(start=0.0, end=2.0, text=f" chunk{chunk + 1}-{decoded}")]), info
 
 
 def _run_transcribe(monkeypatch, tmp_path, language):
@@ -570,7 +571,7 @@ def test_transcribe_with_several_languages_keeps_a_sure_unlisted_language_as_a_g
     assert doc["lines"][0]["text"].endswith("-de") and doc["lines"][0]["guess"]   # German was not listed, but Whisper is sure: kept
     assert model.calls == [(1, None, "de"), (2, None, "ru"), (3, None, "en")]     # no second pass
     assert mt.fmt(doc["lines"][0]) == "[00:00:00] [de?] chunk1-de"    # shown as a guess, in its own language
-    assert "guess" not in doc["lines"][1] and doc["lines"][1]["end"] == 20.0
+    assert "guess" not in doc["lines"][1] and doc["lines"][1]["end"] == 22.0
 
 
 def test_transcribe_with_several_languages_falls_back_to_the_likeliest_listed_one_when_unsure(monkeypatch, tmp_path):
@@ -1097,6 +1098,119 @@ def test_a_line_with_sharp_s_or_a_mark_python_reads_as_no_made_up_phrase_is_kept
 def test_a_goodbye_spelt_with_ss_is_a_short_made_up_phrase_kept_without_a_sign(text):
     assert mt._made_up_kind(text) == "short"
     assert mt.made_up(_said(text, 0, 1.4), alone=False, audio_end=1.5, context="recording") is None
+
+
+# 1.16.0: what Whisper made up in Romanian in real recordings (every copy judged made up from the text and its context),
+# with comma-below, cedilla and plain-letter spellings.
+ROMANIAN_VIDEO_PHRASES = ["Nu uitați să vă abonați la canalul meu!", "Nu uitați să vă abonați la canalul meu.",
+                          "Nu uitați să vă abonați la canalul meu", "Nu uitaţi să vă abonaţi la canalul meu!",
+                          "Nu uitati sa va abonati la canalul meu!", "Abonați-vă la canalul meu!", "Să vă mulțumim pentru vizionare!",
+                          "Să vă mulțumesc pentru vizionare!", "Vă mulțumesc pentru vizionare!", "Mulțumit pentru vizionare!",
+                          "Mulțumim pentru vizionare!", "Așa o să vă mulțumim pentru vizionare!", "Să ne vedem la următoarea rețetă!",
+                          "Să ne vedem la următoarea mea rețetă.",
+                          "Nu uitați să dați like, să lăsați un comentariu și să distribuiți acest material video!"]
+
+
+@pytest.mark.parametrize("text", ROMANIAN_VIDEO_PHRASES)
+def test_the_romanian_phrases_of_a_video_are_dropped_in_a_recording_and_kept_in_an_imported_file(text):
+    assert mt._made_up_kind(text) == "media"
+    assert mt.made_up(_said(text, 0, 1.4), alone=False, audio_end=1.5, context="recording") == "a video's outro or channel plug"
+    assert mt.made_up(_said(text, 0, 1.4), alone=True, audio_end=1.5, context="media") is None
+    assert mt.made_up(_said(text, 0, 30.0), alone=True, audio_end=1.5, context="media") == "an outro over near-silence"
+
+
+@pytest.mark.parametrize("text", ["Nu uitați să vă abonați la canal!", "Nu uitați să vă abonați!", "Abonați-vă!",
+                                  "Nu uitaţi să vă abonaţi la canal."])
+def test_the_bare_romanian_channel_plug_is_an_outro_dropped_only_with_a_sign_or_said_again_and_again(text):
+    """Like "Subscribe to the channel": a work channel too, so never by its text alone."""
+    assert mt._made_up_kind(text) == "doubtful"
+    assert mt.made_up(_said(text, 0, 1.4), alone=False, audio_end=1.5, context="recording") is None
+    assert mt.made_up(_said(text, 0, 30.0), alone=True, audio_end=1.5, context="recording") == "an outro over near-silence"
+    copies = [_said(text, 30.0 * k, 30.0 * k + 1.4) for k in range(3)]
+    assert mt.drop_repeated_outros(copies) == ([], 3)
+
+
+@pytest.mark.parametrize("text", ["Vă mulțumesc!", "Vă mulțumim!", "Să vă mulțumim!", "Să vă mulțumesc!", "Mulțumesc.", "Mulțumim!",
+                                  "Mulțumesc frumos.", "Mulţumesc mult!", "Mersi.", "Mersi mult!", "La revedere!"])
+def test_the_romanian_thanks_and_goodbyes_are_short_made_up_phrases_kept_without_a_sign(text):
+    assert mt._made_up_kind(text) == "short"
+    for context in ("media", "recording"):
+        for alone in (True, False):
+            assert mt.made_up(_said(text, 0, 1.4), alone=alone, audio_end=1.5, context=context) is None
+        assert mt.made_up(_said(text, 0, 30.0), alone=True, audio_end=1.5, context=context) == "thanks over near-silence"
+
+
+@pytest.mark.parametrize("context", ["media", "recording"])
+@pytest.mark.parametrize("text", ["Mulțumesc pentru prezentare.", "Nu uitați să vă abonați la newsletter.", "Mă mulțumim!",
+                                  "Să ne vedem la următoarea ședință.", "Vă mulțumim pentru vizionarea documentului, aveți întrebări?",
+                                  "Nu uitați să dați like la postarea echipei."])
+def test_real_romanian_sentences_that_look_like_an_outro_are_kept(text, context):
+    assert mt._made_up_kind(text) is None
+    assert mt.made_up(_said(text, 0, 1.4), alone=False, audio_end=1.5, context=context) is None
+
+
+NO_WORD = ["!", "'", "%", "?????", "\u0301", ".", ",", "…", "- -", "...!?", "♫ ♫ ♫ ...", "\u200d"]
+
+
+@pytest.mark.parametrize("context", ["media", "recording"])
+@pytest.mark.parametrize("text", NO_WORD)
+def test_a_line_without_a_letter_or_digit_is_made_up_in_every_context(text, context):
+    """Whisper gave lone symbols, punctuation and a lone combining mark (19 lines in ten real recordings, none said);
+    the translators answered some of them with a chat reply."""
+    expected = "a subtitle credit" if mt._made_up_kind(text) == "always" else "no letter or digit"
+    assert mt.made_up(_said(text), alone=False, context=context) == expected
+    assert mt.screen_made_up([_said(text), _said("Und weiter.", 2.0)], 4.0, context)[0]["made_up"] == expected
+
+
+@pytest.mark.parametrize("text", ["50", "5%", "T", "OK", "3.14", "²", "Ⅻ", "嗯", "ок"])
+def test_a_line_with_one_letter_or_digit_is_not_made_up_for_that(text):
+    assert mt.made_up(_said(text), alone=False, context="recording") is None
+
+
+def test_a_line_without_duration_is_made_up_and_a_line_without_an_end_is_not():
+    assert mt.made_up(_said("You", 12.3, 12.3), alone=False, context="media") == "no duration"
+    assert mt.made_up(_said("the", 12.3, 12.32), alone=False, context="media") == "no duration"
+    assert mt.made_up(_said("Да.", 12.3, 12.4), alone=False, context="media") is None, "0.1 s: Whisper's shortest real line"
+    assert mt.made_up(dict(_said("Да.", 12.3), end=None), alone=False) is None, "no end: not known"
+    assert mt.made_up({"t": 12.3, "lang": "ru", "conf": 0.9, "text": "Да."}, alone=False) is None
+    assert mt.made_up(_said("Да.", 0.0, 0.0), alone=False) is None, "end 0 is read as no end, as everywhere"
+    screened = mt.screen_made_up([_said("Привет.", 10.0, 12.0), _said("You", 12.3, 12.3)], 14.0, "recording")
+    assert [l.get("made_up") for l in screened] == [None, "no duration"]
+
+
+LOOPS = [("God God God God God God God God God God", "God God God …"),
+         ("God, God, God, God, God, God, God, God.", "God, God, God, …"),
+         ("Amen. Amen. Amen. Amen. Amen. Amen. Amen. Amen. Amen.", "Amen. Amen. Amen. …"),
+         ("Thank you. Thank you. Thank you. Thank you. Thank you. Thank you. Thank you. Thank you. And then we go.",
+          "Thank you. Thank you. Thank you. … And then we go."),
+         ("Да, да, да, да, да, да, да, да, да, да, да, хорошо.", "Да, да, да, … хорошо."),
+         ("one two three four one two three four one two three four one two three four one two three four one two three four "
+          "one two three four one two three four five", "one two three four one two three four one two three four … five"),
+         ("La la la la la la la la", "La la la …"),
+         ("No, no, no, no.", "No, no, no, no."),
+         ("Hey hey hey hey hey hey hey", "Hey hey hey hey hey hey hey"),
+         ("Go, go, go! Go, go, go!", "Go, go, go! Go, go, go!"),
+         ("Go, go, go! Go, go, go! Go, go, go!", "Go, go, go! …"),        # 9 times one word: a real cheer loses 6 copies
+         ("! ! ! ! ! ! ! ! word", "! ! ! ! ! ! ! ! word"),
+         ("Oh, la la la la la la la la la, c'est la vie.", "Oh, la la la … c'est la vie.")]
+
+
+@pytest.mark.parametrize("text, cut", LOOPS)
+def test_screening_cuts_a_decode_loop_to_three_copies_and_keeps_real_repetition(text, cut):
+    """The same 1-4 words 8 times or more in a row: a decode loop (4 of 7 such lines in ten real recordings were made
+    up, 1 was a chant really sung). It keeps 3 copies and "…"; fewer copies are real speech and stay."""
+    assert mt._cut_loops(text) == cut
+    assert mt._cut_loops(cut) == cut, "cutting again changes nothing"
+    for context in ("media", "recording"):
+        screened = mt.screen_made_up([_said(text), _said("Und weiter.", 2.0)], 4.0, context)
+        assert screened[0]["text"] == cut and "made_up" not in screened[0]
+        assert mt.screen_made_up([dict(l) for l in screened], 4.0, context) == screened
+
+
+def test_a_cut_loop_of_a_videos_phrase_is_still_dropped_in_a_recording():
+    loop = " ".join(["Thanks for watching!"] * 9)
+    assert mt.screen_made_up([_said(loop), _said("Und weiter.", 2.0)], 4.0, "recording")[0]["made_up"] == \
+        "a video's outro or channel plug"
 
 
 def _replay_screen_cases(context):

@@ -127,12 +127,16 @@ def kind_by_the_rules(rules, compiled, text):
 def test_made_up_json_has_the_schema_the_apps_read():
     rules = load("made_up.json")
     assert set(rules) == {"schema", "generated_from", "flags", "lists", "caption", "order", "sentence_split", "initial_guard",
-                          "constants", "digest"}
+                          "word_char", "loop_split", "constants", "digest"}
+    assert rules["word_char"] == r"[^\W_]" and rules["loop_split"] == "str.split"
     assert rules["schema"] == 1 and "do not edit by hand" in rules["generated_from"]
     assert set(rules["lists"]) == {"always", "media", "doubtful", "meeting", "short"}
     assert all(rules["lists"][k] and all(isinstance(p, str) and p.startswith("^") for p in rules["lists"][k]) for k in rules["lists"])
     assert set(rules["constants"]) == {"overhang_s", "stretched_min_s", "stretched_factor", "letters_per_s", "wide_per_s",
-                                       "wide_chars", "failed_logprob", "failed_compression", "repeat_times", "low_conf"}
+                                       "wide_chars", "failed_logprob", "failed_compression", "repeat_times", "low_conf",
+                                       "no_duration_s", "loop_times", "loop_keep", "loop_words"}
+    assert (rules["constants"]["no_duration_s"], rules["constants"]["loop_times"], rules["constants"]["loop_keep"],
+            rules["constants"]["loop_words"]) == (mt.NO_DURATION_S, mt.LOOP_TIMES, mt.LOOP_KEEP, mt.LOOP_WORDS)
     assert re.fullmatch(r"[0-9a-f]{64}", rules["digest"])
 
 
@@ -249,7 +253,7 @@ SECTIONS = {"schema", "generated_from", "about", "constants", "resolve_granulari
 def test_core_vectors_have_every_section():
     core = load("core_vectors.json")
     assert set(core) == SECTIONS
-    assert set(core["made_up"]) == {"match_key", "trim", "outro_key", "repeated", "replay"}
+    assert set(core["made_up"]) == {"match_key", "trim", "outro_key", "repeated", "replay", "cut_loops", "duration"}
     assert all(core[k] for k in SECTIONS - {"schema", "generated_from"})
     described = set(core["about"])
     assert described == (SECTIONS - {"schema", "generated_from", "about", "made_up"}) | {"made_up." + k for k in core["made_up"]}
@@ -285,6 +289,24 @@ def test_a_sample_of_the_core_vectors_is_mt_pys_answer():
                 mt.resolve_granularity(v["granularity"], v["languages"])
         else:
             assert mt.resolve_granularity(v["granularity"], v["languages"]) == v["result"]
+
+
+def test_the_loop_and_duration_vectors_are_mt_pys_answer_and_hold_the_cases_a_port_gets_wrong():
+    """_cut_loops and _no_duration (1.16.0): every vector is mt.py's answer; among them loops of one and of four words,
+    a run of 7 copies that stays, a cut with text after it, a loop with a combining mark or case difference, and the
+    durations at and around no_duration_s, an end before t, a missing end and an end of 0."""
+    core = load("core_vectors.json")
+    loops = {v["text"]: v["cut"] for v in core["made_up"]["cut_loops"]}
+    assert all(mt._cut_loops(t) == c for t, c in loops.items())
+    assert loops["God God God God God God God God God God"] == "God God God …"
+    assert loops["Hey hey hey hey hey hey hey"] == "Hey hey hey hey hey hey hey"
+    assert loops["one two three four " * 8 + "five"] == "one two three four one two three four one two three four … five"
+    assert sum(c != t for t, c in loops.items()) >= 8
+    duration = core["made_up"]["duration"]
+    for v in duration:
+        assert mt.made_up({"t": v["t"], "end": v["end"], "lang": "ru", "conf": 0.9, "text": "Да."}, alone=False) == v["made_up"]
+    assert {v["made_up"] for v in duration} == {"no duration", None}
+    assert any(v["end"] is None for v in duration) and any(v["end"] == 0.0 for v in duration)
 
 
 def test_the_vectors_hold_the_rounding_cases_a_port_gets_wrong():
