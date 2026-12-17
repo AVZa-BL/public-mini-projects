@@ -16,6 +16,10 @@ TARGET3_VOLUME_NAME=${TARGET3_VOLUME_NAME-""}
 TARGET3_SUBFOLDER=${TARGET3_SUBFOLDER:-"34"}
 TARGET4_VOLUME_NAME=${TARGET4_VOLUME_NAME-""}
 TARGET4_SUBFOLDER=${TARGET4_SUBFOLDER:-"34"}
+# Copy to all targets at the same time (1), or one after another (0, kinder to a source on a spinning disk).
+PARALLEL_TARGETS=${PARALLEL_TARGETS:-1}
+RUN_TMP=""
+JOB_PIDS=""
 VOLUMES_ROOT=${VOLUMES_ROOT:-/Volumes}
 STARTUP_DELAY_SEC=${STARTUP_DELAY_SEC:-8}
 MIN_SOURCE_ITEMS=${MIN_SOURCE_ITEMS:-5}
@@ -90,14 +94,45 @@ pause_if_interactive() {
   fi
 }
 
-# shellcheck disable=SC2317,SC2329  # Registered below as the EXIT trap handler.
-cleanup() {
+# shellcheck disable=SC2317,SC2329  # Reached through the EXIT traps.
+remove_write_probes() {
   for write_probe_path in "${WRITE_PROBE_PATHS[@]}"; do
     [ -n "$write_probe_path" ] || continue
     rmdir "$write_probe_path" 2>/dev/null || true
   done
-  [ -z "$SCAN_OUTPUT_FILE" ] || rm -f "$SCAN_OUTPUT_FILE"
-  [ -z "$PROGRESS_STATE_FILE" ] || rm -f "$PROGRESS_STATE_FILE"
+}
+
+# A process and everything below it: rsync runs under the job, the pipeline and the pty wrapper.
+# shellcheck disable=SC2317,SC2329
+process_tree() {
+  local child
+  echo "$1"
+  for child in $(pgrep -P "$1" 2>/dev/null); do
+    process_tree "$child"
+  done
+}
+
+# The tree is listed first, so that nothing is orphaned; the job's process group is signalled too, for what starts meanwhile.
+# shellcheck disable=SC2317,SC2329
+stop_jobs() {
+  local pid tree=""
+  for pid in $(jobs -p); do   # a job started but not yet recorded
+    case " $JOB_PIDS " in *" $pid "*) ;; *) JOB_PIDS="$JOB_PIDS $pid" ;; esac
+  done
+  for pid in $JOB_PIDS; do tree="$tree $(process_tree "$pid")"; done
+  for pid in $JOB_PIDS; do kill -TERM -- "-$pid" 2>/dev/null; done
+  # shellcheck disable=SC2086  # One word per process ID.
+  [ -z "$tree" ] || kill -TERM $tree 2>/dev/null
+  for pid in $JOB_PIDS; do wait "$pid" 2>/dev/null; done
+  JOB_PIDS=""
+}
+
+# shellcheck disable=SC2317,SC2329  # Registered below as the EXIT trap handler.
+cleanup() {
+  trap '' INT HUP TERM   # a second stop must not cut the clean-up short
+  stop_jobs
+  remove_write_probes
+  [ -z "$RUN_TMP" ] || rm -rf "$RUN_TMP"
   if [ "$LOCK_ACQUIRED" = "1" ]; then
     rm -f "$LOCK_DIR/pid"
     rmdir "$LOCK_DIR" 2>/dev/null || true
@@ -248,6 +283,10 @@ case "$MAX_DELETE" in
 esac
 case "$LOG_RETENTION_DAYS" in
   ''|*[!0-9]*) fail "LOG_RETENTION_DAYS must be a non-negative integer." ;;
+esac
+case "$PARALLEL_TARGETS" in
+  0|1) ;;
+  *) fail "PARALLEL_TARGETS must be 0 or 1." ;;
 esac
 case "$SHOW_PROGRESS" in
   0|1) ;;
@@ -720,15 +759,6 @@ scan_target() {
   local destination=$2
   local scan_status deletions
 
-  if [ -z "$SCAN_OUTPUT_FILE" ]; then
-    SCAN_OUTPUT_FILE=$(mktemp "${TMPDIR:-/tmp}/drive-mirror-scan.XXXXXX") ||
-      { echo "ERROR: Cannot create a temporary file for the $label scan."; return 1; }
-  fi
-  if [ -z "$PROGRESS_STATE_FILE" ]; then
-    PROGRESS_STATE_FILE=$(mktemp "${TMPDIR:-/tmp}/drive-mirror-progress.XXXXXX") ||
-      { echo "ERROR: Cannot create a temporary file for the $label progress."; return 1; }
-  fi
-
   "$RSYNC_BIN" "${rsync_flags[@]}" "${scan_flags[@]}" "$source_dir/" "$destination/" |
     tee "$SCAN_OUTPUT_FILE" | filter_noise
   scan_status=${PIPESTATUS[0]}
@@ -1143,9 +1173,67 @@ mirror_target() {
   echo "ERROR: $label $JOB failed after $max_attempts attempt(s); last rsync status was $rsync_status."
 }
 
-for n in $target_numbers; do
+# The script's own lines name their target and pass unchanged; the rest are marked, so that side-by-side copies stay readable.
+prefix_lines() {
+  local label=$1 line
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    case "$line" in
+      "INFO: $label "*|"WARNING: $label "*|"ERROR: $label "*|"PROGRESS: $label "*|"SUCCESS: $label "*|"SUCCESS (with warnings): $label "*|"--- "*" to $label: "*)
+        printf '%s\n' "$line" ;;
+      *) printf '%s| %s\n' "$label" "$line" ;;
+    esac
+  done
+}
+
+# One target in its own subshell. The counters are this subshell's copies, all zero at the start.
+run_job() {
+  local n=$1
+  trap remove_write_probes EXIT   # never the parent's: it releases the lock
+  SCAN_OUTPUT_FILE="$RUN_TMP/TARGET$n.scan"
+  PROGRESS_STATE_FILE="$RUN_TMP/TARGET$n.progress"
   mirror_target "TARGET$n" "${target_volume[n]}" "${target_dir[n]}"
+  printf '%s %s %s %s %s\n' "$attempted" "$succeeded" "$partial" "$failed" "${target_result[n]}" \
+    > "$RUN_TMP/TARGET$n.result"
+}
+
+# A job that left no result counts as an attempted, failed target.
+collect_result() {
+  local n=$1 job_attempted=1 job_succeeded=0 job_partial=0 job_failed=1 job_result=failed
+  if [ -s "$RUN_TMP/TARGET$n.result" ]; then
+    read -r job_attempted job_succeeded job_partial job_failed job_result < "$RUN_TMP/TARGET$n.result"
+  else
+    echo "ERROR: TARGET$n $JOB stopped without reporting a result."
+  fi
+  attempted=$((attempted + job_attempted))
+  succeeded=$((succeeded + job_succeeded))
+  partial=$((partial + job_partial))
+  failed=$((failed + job_failed))
+  target_result[n]=$job_result
+}
+
+RUN_TMP=$(mktemp -d "${TMPDIR:-/tmp}/drive-mirror-run.XXXXXX") || fail "Cannot create a temporary folder."
+mounted=0
+for n in $target_numbers; do
+  ! volume_is_mounted "${target_volume[n]}" || mounted=$((mounted + 1))
 done
+# Always wait for a named PID: a bare "wait" would also wait for the log's tee, which never ends first.
+# set -m gives every job its own process group; it also stops the shell closing a job's input, so say so.
+set -m
+for n in $target_numbers; do
+  if [ "$PARALLEL_TARGETS" = "1" ] && [ "$mounted" -gt 1 ]; then
+    ( run_job "$n" 2>&1 | prefix_lines "TARGET$n" ) < /dev/null &
+    JOB_PIDS="$JOB_PIDS $!"
+  else
+    run_job "$n" < /dev/null &
+    JOB_PIDS=$!
+    wait "$JOB_PIDS"
+    JOB_PIDS=""
+  fi
+done
+for pid in $JOB_PIDS; do wait "$pid"; done
+JOB_PIDS=""
+for n in $target_numbers; do collect_result "$n"; done
 
 echo "Drive Mirror finished at $(date '+%Y-%m-%d %H:%M:%S')"
 [ "$attempted" -gt 0 ] || fail "No configured target volume is mounted."

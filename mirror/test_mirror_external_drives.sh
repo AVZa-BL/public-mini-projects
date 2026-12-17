@@ -1202,6 +1202,163 @@ grep -q 'TARGET1 and TARGET3 are the same folder' "$CASE/output.log" || {
 assert_absent "$VOLUMES/target1/34/file.txt"
 pass=$((pass + 1)); echo "ok $pass - two slots for one folder are refused"
 
+new_case parallel_copies_overlap
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34" "$VOLUMES/target3/34" "$CASE/met"
+# Each target's rsync waits until all three have started: only possible if they run side by side.
+cat > "$CASE/rendezvous-rsync" <<'EOF'
+#!/bin/bash
+case "${1:-}" in --help|--version) exec rsync "$@" ;; esac
+for last in "$@"; do :; done
+name=${last%/34/}
+: > "$MET/${name##*/}"
+for _ in $(seq 50); do
+  [ "$(find "$MET" -type f | wc -l)" -ge 3 ] && exec rsync "$@"
+  sleep 0.2
+done
+exit 12
+EOF
+chmod +x "$CASE/rendezvous-rsync"
+run_mirror TARGET3_VOLUME_NAME=target3 RSYNC_BIN="$CASE/rendezvous-rsync" MET="$CASE/met" RSYNC_RETRIES=0 || {
+  echo "FAIL: parallel targets did not run side by side"; exit 1;
+}
+for n in 1 2 3; do assert_file "$VOLUMES/target$n/34/file.txt"; done
+grep -q '^TARGET1| >f' "$CASE/output.log" || { echo "FAIL: unlabelled lines must carry their target"; exit 1; }
+grep -q '^SUCCESS: TARGET2 mirror completed' "$CASE/output.log" || { echo "FAIL: labelled lines must be unchanged"; exit 1; }
+pass=$((pass + 1)); echo "ok $pass - targets are copied side by side, lines marked by target"
+
+new_case sequential_when_asked
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34"
+run_mirror PARALLEL_TARGETS=0
+assert_file "$VOLUMES/target1/34/file.txt"
+assert_file "$VOLUMES/target2/34/file.txt"
+if grep -q '^TARGET[0-9]| ' "$CASE/output.log"; then echo "FAIL: a sequential run must not prefix lines"; exit 1; fi
+if run_mirror PARALLEL_TARGETS=2; then echo "FAIL: PARALLEL_TARGETS=2 should be refused"; exit 1; fi
+pass=$((pass + 1)); echo "ok $pass - PARALLEL_TARGETS=0 copies one at a time"
+
+new_case dead_job_is_a_failure
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34"
+cat > "$CASE/killing-rsync" <<'EOF'
+#!/bin/bash
+case "${1:-}" in --help|--version) exec rsync "$@" ;; esac
+case "$*" in */target2/*) kill -KILL "$PPID"; exit 1 ;; esac
+exec rsync "$@"
+EOF
+chmod +x "$CASE/killing-rsync"
+run_mirror DRYRUN=1 RSYNC_BIN="$CASE/killing-rsync"
+grep -q 'ERROR: TARGET2 mirror stopped without reporting a result' "$CASE/output.log" || {
+  echo "FAIL: a job that died must be reported"; exit 1;
+}
+grep -q 'completed with warnings: 1 succeeded' "$CASE/output.log" || { echo "FAIL: a dead job is not a success"; exit 1; }
+pass=$((pass + 1)); echo "ok $pass - a job that dies counts as a failed target"
+
+new_case lock_outlives_first_job
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34"
+cat > "$CASE/slow-rsync" <<'EOF'
+#!/bin/bash
+case "${1:-}" in --help|--version) exec rsync "$@" ;; esac
+case "$*" in */target2/*) sleep 2; [ -d "$LOCK_DIR" ] || exit 12 ;; esac
+exec rsync "$@"
+EOF
+chmod +x "$CASE/slow-rsync"
+run_mirror RSYNC_BIN="$CASE/slow-rsync" RSYNC_RETRIES=0
+assert_file "$VOLUMES/target2/34/file.txt"
+assert_absent "$CASE/lock"
+pass=$((pass + 1)); echo "ok $pass - the lock is held until the last job finishes"
+
+new_case stop_ends_every_job
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34"
+cat > "$CASE/hanging-rsync" <<'EOF'
+#!/bin/bash
+case "${1:-}" in --help|--version) exec rsync "$@" ;; esac
+echo "$$" >> "$HANG_PIDS"
+exec sleep 30
+EOF
+chmod +x "$CASE/hanging-rsync"
+: > "$CASE/hang-pids"
+run_mirror RSYNC_BIN="$CASE/hanging-rsync" HANG_PIDS="$CASE/hang-pids" &
+runner=$!
+for _ in $(seq 100); do [ "$(wc -l < "$CASE/hang-pids")" -ge 2 ] && break; sleep 0.1; done
+[ "$(wc -l < "$CASE/hang-pids")" -ge 2 ] || { echo "FAIL: both copies should be running"; exit 1; }
+stopped_at=$SECONDS
+kill -TERM "$(cat "$CASE/lock/pid")"
+if wait "$runner"; then echo "FAIL: a stopped run must not succeed"; exit 1; fi
+[ $((SECONDS - stopped_at)) -lt 10 ] || { echo "FAIL: stopping waited for the copies to finish"; exit 1; }
+while read -r hung; do
+  if kill -0 "$hung" 2>/dev/null; then echo "FAIL: rsync $hung is still running after stop"; exit 1; fi
+done < "$CASE/hang-pids"
+assert_absent "$CASE/lock"
+pass=$((pass + 1)); echo "ok $pass - stopping ends every copy and releases the lock"
+
+# A copy that starts a new process while the stop is still listing the processes to end must not outlive the run.
+# PLATFORM_NAME=Linux skips the pty wrapper, whose closing pty would end the late child by itself. The slow pgrep stands for a long listing; the stub starts its late child once its own children were listed.
+new_case stop_catches_late_child
+mkdir -p "$VOLUMES/target1/34" "$CASE/bin"
+real_pgrep=$(command -v pgrep)
+cat > "$CASE/bin/pgrep" <<EOF
+#!/bin/bash
+out=\$("$real_pgrep" "\$@"); status=\$?
+if [ "\${2:-}" = "\$(cat "\$STUB_PID" 2>/dev/null)" ]; then : > "\$LISTED"; sleep 0.5; fi
+[ -z "\$out" ] || printf '%s\n' "\$out"
+exit \$status
+EOF
+cat > "$CASE/late-rsync" <<'EOF'
+#!/bin/bash
+case "${1:-}" in --help|--version) exec rsync "$@" ;; esac
+echo "$$" > "$STUB_PID"
+for _ in $(seq 100); do [ -e "$LISTED" ] && break; sleep 0.1; done
+sleep 30 &
+echo "$!" >> "$LATE_PIDS"
+wait
+EOF
+chmod +x "$CASE/bin/pgrep" "$CASE/late-rsync"
+: > "$CASE/late-pids"
+run_mirror TARGET2_VOLUME_NAME= PLATFORM_NAME=Linux RSYNC_BIN="$CASE/late-rsync" PATH="$CASE/bin:$PATH" STUB_PID="$CASE/stub-pid" \
+  LISTED="$CASE/listed" LATE_PIDS="$CASE/late-pids" &
+runner=$!
+for _ in $(seq 100); do [ -s "$CASE/stub-pid" ] && break; sleep 0.1; done
+[ -s "$CASE/stub-pid" ] || { echo "FAIL: the copy should be running"; exit 1; }
+kill -TERM "$(cat "$CASE/lock/pid")"
+wait "$runner" || true
+sleep 0.3
+[ -s "$CASE/late-pids" ] || { echo "FAIL: the late child never started, so the test proves nothing"; exit 1; }
+while read -r late; do
+  if kill -0 "$late" 2>/dev/null; then kill "$late"; echo "FAIL: a process started during the stop is still running"; exit 1; fi
+done < "$CASE/late-pids"
+pass=$((pass + 1)); echo "ok $pass - a process started while stopping does not outlive the run"
+
+# A second stop while the first is still ending the copies must not cut the clean-up short.
+new_case stop_twice
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34"
+cat > "$CASE/hanging-rsync" <<'EOF'
+#!/bin/bash
+case "${1:-}" in --help|--version) exec rsync "$@" ;; esac
+echo "$$" >> "$HANG_PIDS"
+exec sleep 30
+EOF
+chmod +x "$CASE/hanging-rsync"
+: > "$CASE/hang-pids"
+run_mirror RSYNC_BIN="$CASE/hanging-rsync" HANG_PIDS="$CASE/hang-pids" &
+runner=$!
+for _ in $(seq 100); do [ "$(wc -l < "$CASE/hang-pids")" -ge 2 ] && break; sleep 0.1; done
+[ "$(wc -l < "$CASE/hang-pids")" -ge 2 ] || { echo "FAIL: both copies should be running"; exit 1; }
+script_pid=$(cat "$CASE/lock/pid")
+kill -TERM "$script_pid"; sleep 0.02; kill -TERM "$script_pid" 2>/dev/null || true
+wait "$runner" || true
+sleep 0.3
+while read -r hung; do
+  if kill -0 "$hung" 2>/dev/null; then kill "$hung"; echo "FAIL: rsync $hung is still running after two stops"; exit 1; fi
+done < "$CASE/hang-pids"
+assert_absent "$CASE/lock"
+pass=$((pass + 1)); echo "ok $pass - a second stop does not interrupt the clean-up"
+
+# A file whose name contains another target's label must not be credited to that target.
+new_case label_in_file_name
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34"
+printf 'x\n' > "$VOLUMES/source/34/TARGET2 notes.txt"
+run_mirror || { echo "FAIL: the run should succeed"; exit 1; }
+grep -q '^TARGET2| >f.*TARGET2 notes.txt' "$CASE/output.log" || { echo "FAIL: a file name that mentions TARGET2 must still be marked as TARGET2's"; exit 1; }
+pass=$((pass + 1)); echo "ok $pass - a label inside a file name does not change whose line it is"
+
 # --- append from a folder (APPEND_FROM) --------------------------------------
 
 # new_append_case NAME: $INCOMING (outside the fake /Volumes) holds two files

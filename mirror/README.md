@@ -1,7 +1,7 @@
 # External-drive mirror for macOS
 
 `mirror_external_drives.command` makes one-way, exact mirrors of an authoritative
-folder. By default it copies `/Volumes/SSDport CH1/34` sequentially to the `34`
+folder. By default it copies `/Volumes/SSDport CH1/34` at the same time to the `34`
 folders on `HDD 2tb` and `AZ`. Either target may be absent. **Files which exist
 only on an attached target are deleted.** This is not a bidirectional sync.
 
@@ -33,7 +33,7 @@ only on an attached target are deleted.** This is not a bidirectional sync.
 ## Drive Mirror app (macOS)
 
 `app/` holds a native macOS app, **Drive Mirror.app**, that wraps the script:
-you pick the source and up to two targets from the mounted drives, press
+you pick the source and one to four targets (**Add target**) from the mounted drives, press
 Start, and watch two progress bars (all targets, and the current one with
 files, bytes and ETA), a line per target with its result, the script's log,
 and a final verdict: completed, completed with warnings, failed or stopped.
@@ -310,7 +310,7 @@ closes; redirected or automated runs never pause.
 
 ## Result and exit status
 
-If both targets are mounted, both are attempted in order. One success plus one
+All mounted targets are copied at the same time (`PARALLEL_TARGETS=0`: one after another). One success plus one
 failure exits successfully but prints a prominent warning. No mounted targets,
 an invalid source, or failure of every attempted target exits nonzero. Review
 the timestamped log after any warning or error.
@@ -498,6 +498,7 @@ Defaults can be overridden for one invocation with environment variables:
 | `TARGET3_SUBFOLDER` | `34` | Third relative target folder |
 | `TARGET4_VOLUME_NAME` | empty (unused) | Fourth target volume |
 | `TARGET4_SUBFOLDER` | `34` | Fourth relative target folder |
+| `PARALLEL_TARGETS` | `1` | Copy to all targets at the same time; `0` copies one after another (set it if the source is a spinning disk) |
 | `STARTUP_DELAY_SEC` | `8` | Mount-settling delay for non-interactive runs (skipped when started by hand) |
 | `MIN_SOURCE_ITEMS` | `5` | Required top-level source items (not counting `._*` and `.DS_Store` unless `COPY_APPLE_METADATA_FILES=1`) |
 | `DRYRUN` | `0` | Set to `1` for an rsync preview |

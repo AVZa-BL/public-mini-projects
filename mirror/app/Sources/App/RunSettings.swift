@@ -4,8 +4,8 @@ import Combine
 /// The choices made in the window, remembered between launches.
 final class RunSettings: ObservableObject {
     @Published var sourceName: String
-    @Published var target1Name: String
-    @Published var target2Name: String
+    @Published var targets: [String]
+    @Published var parallel: Bool
     @Published var subfolder: String
     @Published var dryRun: Bool
     @Published var maxDelete: String
@@ -15,8 +15,10 @@ final class RunSettings: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         sourceName = defaults.string(forKey: "sourceName") ?? ""
-        target1Name = defaults.string(forKey: "target1Name") ?? ""
-        target2Name = defaults.string(forKey: "target2Name") ?? ""
+        targets = RunConfiguration.storedTargets(list: defaults.stringArray(forKey: "targets"),
+                                                 first: defaults.string(forKey: "target1Name"),
+                                                 second: defaults.string(forKey: "target2Name"))
+        parallel = defaults.object(forKey: "parallel") as? Bool ?? true
         subfolder = defaults.string(forKey: "subfolder") ?? RunConfiguration.defaultSubfolder
         maxDelete = defaults.string(forKey: "maxDelete") ?? RunConfiguration.defaultMaxDelete
         mode = RunConfiguration.Mode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .mirror
@@ -27,8 +29,8 @@ final class RunSettings: ObservableObject {
     func persist() {
         let defaults = UserDefaults.standard
         defaults.set(sourceName, forKey: "sourceName")
-        defaults.set(target1Name, forKey: "target1Name")
-        defaults.set(target2Name, forKey: "target2Name")
+        defaults.set(targets, forKey: "targets")
+        defaults.set(parallel, forKey: "parallel")
         defaults.set(subfolder, forKey: "subfolder")
         defaults.set(maxDelete, forKey: "maxDelete")
         defaults.set(mode.rawValue, forKey: "mode")
@@ -38,14 +40,14 @@ final class RunSettings: ObservableObject {
     func configuration() -> RunConfiguration {
         return RunConfiguration(
             sourceName: sourceName,
-            target1Name: target1Name,
-            target2Name: target2Name,
+            targets: targets,
             subfolder: subfolder.trimmingCharacters(in: .whitespaces),
             dryRun: dryRun,
             maxDelete: maxDelete.trimmingCharacters(in: .whitespaces),
             logDirectory: MirrorRunner.logDirectory,
             mode: mode,
-            appendFrom: appendFrom
+            appendFrom: appendFrom,
+            parallel: parallel
         )
     }
 }
