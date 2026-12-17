@@ -27,7 +27,8 @@ macOS resolves these as:
 1. Source is authoritative; targets are mirrors, not peers.
 2. If only TARGET1 is attached, mirror to TARGET1 and succeed.
 3. If only TARGET2 is attached, mirror to TARGET2 and succeed.
-4. If both are attached, mirror to both sequentially.
+4. If both are attached, mirror to both at the same time (`PARALLEL_TARGETS=0`: one
+   after another). Parallel jobs report through result files; only the parent holds the lock.
 5. If neither target is attached/valid, fail safely.
 6. If source is missing/invalid, fail safely.
 7. Exact mirror semantics: delete target-only files, equivalent to Windows Robocopy `/MIR`.

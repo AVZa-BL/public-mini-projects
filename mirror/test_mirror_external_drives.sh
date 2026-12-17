@@ -1202,6 +1202,93 @@ grep -q 'TARGET1 and TARGET3 are the same folder' "$CASE/output.log" || {
 assert_absent "$VOLUMES/target1/34/file.txt"
 pass=$((pass + 1)); echo "ok $pass - two slots for one folder are refused"
 
+new_case parallel_copies_overlap
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34" "$VOLUMES/target3/34" "$CASE/met"
+# Each target's rsync waits until all three have started: only possible if they run side by side.
+cat > "$CASE/rendezvous-rsync" <<'EOF'
+#!/bin/bash
+case "${1:-}" in --help|--version) exec rsync "$@" ;; esac
+for last in "$@"; do :; done
+name=${last%/34/}
+: > "$MET/${name##*/}"
+for _ in $(seq 50); do
+  [ "$(find "$MET" -type f | wc -l)" -ge 3 ] && exec rsync "$@"
+  sleep 0.2
+done
+exit 12
+EOF
+chmod +x "$CASE/rendezvous-rsync"
+run_mirror TARGET3_VOLUME_NAME=target3 RSYNC_BIN="$CASE/rendezvous-rsync" MET="$CASE/met" RSYNC_RETRIES=0 || {
+  echo "FAIL: parallel targets did not run side by side"; exit 1;
+}
+for n in 1 2 3; do assert_file "$VOLUMES/target$n/34/file.txt"; done
+grep -q '^TARGET1| >f' "$CASE/output.log" || { echo "FAIL: unlabelled lines must carry their target"; exit 1; }
+grep -q '^SUCCESS: TARGET2 mirror completed' "$CASE/output.log" || { echo "FAIL: labelled lines must be unchanged"; exit 1; }
+pass=$((pass + 1)); echo "ok $pass - targets are copied side by side, lines marked by target"
+
+new_case sequential_when_asked
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34"
+run_mirror PARALLEL_TARGETS=0
+assert_file "$VOLUMES/target1/34/file.txt"
+assert_file "$VOLUMES/target2/34/file.txt"
+if grep -q '^TARGET[0-9]| ' "$CASE/output.log"; then echo "FAIL: a sequential run must not prefix lines"; exit 1; fi
+if run_mirror PARALLEL_TARGETS=2; then echo "FAIL: PARALLEL_TARGETS=2 should be refused"; exit 1; fi
+pass=$((pass + 1)); echo "ok $pass - PARALLEL_TARGETS=0 copies one at a time"
+
+new_case dead_job_is_a_failure
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34"
+cat > "$CASE/killing-rsync" <<'EOF'
+#!/bin/bash
+case "${1:-}" in --help|--version) exec rsync "$@" ;; esac
+case "$*" in */target2/*) kill -KILL "$PPID"; exit 1 ;; esac
+exec rsync "$@"
+EOF
+chmod +x "$CASE/killing-rsync"
+run_mirror DRYRUN=1 RSYNC_BIN="$CASE/killing-rsync"
+grep -q 'ERROR: TARGET2 mirror stopped without reporting a result' "$CASE/output.log" || {
+  echo "FAIL: a job that died must be reported"; exit 1;
+}
+grep -q 'completed with warnings: 1 succeeded' "$CASE/output.log" || { echo "FAIL: a dead job is not a success"; exit 1; }
+pass=$((pass + 1)); echo "ok $pass - a job that dies counts as a failed target"
+
+new_case lock_outlives_first_job
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34"
+cat > "$CASE/slow-rsync" <<'EOF'
+#!/bin/bash
+case "${1:-}" in --help|--version) exec rsync "$@" ;; esac
+case "$*" in */target2/*) sleep 2; [ -d "$LOCK_DIR" ] || exit 12 ;; esac
+exec rsync "$@"
+EOF
+chmod +x "$CASE/slow-rsync"
+run_mirror RSYNC_BIN="$CASE/slow-rsync" RSYNC_RETRIES=0
+assert_file "$VOLUMES/target2/34/file.txt"
+assert_absent "$CASE/lock"
+pass=$((pass + 1)); echo "ok $pass - the lock is held until the last job finishes"
+
+new_case stop_ends_every_job
+mkdir -p "$VOLUMES/target1/34" "$VOLUMES/target2/34"
+cat > "$CASE/hanging-rsync" <<'EOF'
+#!/bin/bash
+case "${1:-}" in --help|--version) exec rsync "$@" ;; esac
+echo "$$" >> "$HANG_PIDS"
+exec sleep 30
+EOF
+chmod +x "$CASE/hanging-rsync"
+: > "$CASE/hang-pids"
+run_mirror RSYNC_BIN="$CASE/hanging-rsync" HANG_PIDS="$CASE/hang-pids" &
+runner=$!
+for _ in $(seq 100); do [ "$(wc -l < "$CASE/hang-pids")" -ge 2 ] && break; sleep 0.1; done
+[ "$(wc -l < "$CASE/hang-pids")" -ge 2 ] || { echo "FAIL: both copies should be running"; exit 1; }
+stopped_at=$SECONDS
+kill -TERM "$(cat "$CASE/lock/pid")"
+if wait "$runner"; then echo "FAIL: a stopped run must not succeed"; exit 1; fi
+[ $((SECONDS - stopped_at)) -lt 10 ] || { echo "FAIL: stopping waited for the copies to finish"; exit 1; }
+while read -r hung; do
+  if kill -0 "$hung" 2>/dev/null; then echo "FAIL: rsync $hung is still running after stop"; exit 1; fi
+done < "$CASE/hang-pids"
+assert_absent "$CASE/lock"
+pass=$((pass + 1)); echo "ok $pass - stopping ends every copy and releases the lock"
+
 # --- append from a folder (APPEND_FROM) --------------------------------------
 
 # new_append_case NAME: $INCOMING (outside the fake /Volumes) holds two files
