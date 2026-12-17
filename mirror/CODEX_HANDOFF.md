@@ -101,11 +101,10 @@ macOS resolves these as:
 31. The app never bypasses the script: it runs the bundled copy of
     `mirror_external_drives.command` with `MIRROR_SELECTED=1 ASK_SOURCE=0
     STARTUP_DELAY_SEC=0 PAUSE_AT_END=0 SHOW_PROGRESS=0`, the chosen
-    `SOURCE/TARGET1/TARGET2_VOLUME_NAME`, one `*_SUBFOLDER` for all three,
+    `SOURCE_VOLUME_NAME`, `TARGET1..4_VOLUME_NAME` (empty = unused), one
+    `*_SUBFOLDER` for all of them, `PARALLEL_TARGETS`,
     `DRYRUN`, `MAX_DELETE` (`0` in append mode), `APPEND_FROM` (always set,
-    empty for a mirror) and `LOG_DIR=~/Library/Logs/Drive Mirror`. "No
-    second target" is passed as the volume name `(none)`, which the script
-    reports as not mounted and skips. Stop sends SIGTERM to the script and
+    empty for a mirror) and `LOG_DIR=~/Library/Logs/Drive Mirror`. Stop sends SIGTERM to the script and
     to every descendant (rsync runs under the pty wrapper), so the EXIT trap
     releases the lock.
 32. The app's verdict follows the script: exit status != 0 is "failed";

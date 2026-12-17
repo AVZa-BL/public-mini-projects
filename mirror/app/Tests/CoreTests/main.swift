@@ -123,22 +123,30 @@ pair.apply(parser.parse("SUCCESS: TARGET1 mirror completed on attempt 1 of 3."))
 check(pair.currentLabel == "TARGET2" && pair.currentFraction == 0.2, "then the one still running")
 
 // Configuration.
-var config = RunConfiguration(sourceName: "AZ", target1Name: "HDD 2tb", target2Name: "", subfolder: "34", dryRun: false, maxDelete: "1000", logDirectory: "/tmp/logs")
+var config = RunConfiguration(sourceName: "AZ", targets: ["HDD 2tb"], subfolder: "34", dryRun: false, maxDelete: "1000", logDirectory: "/tmp/logs")
 check(config.validationProblems().isEmpty, "valid single-target configuration: \(config.validationProblems())")
-check(config.targetLabels == ["TARGET1"], "one label without a second target")
-check(config.environment()["TARGET2_VOLUME_NAME"] == RunConfiguration.noneSentinel, "second target replaced by the sentinel")
+check(config.targetLabels == ["TARGET1"], "one label for one target")
+check(config.environment()["TARGET2_VOLUME_NAME"] == "" && config.environment()["TARGET4_VOLUME_NAME"] == "", "unused slots are empty")
+check(config.environment()["PARALLEL_TARGETS"] == "1", "parallel by default")
 check(config.environment()["STARTUP_DELAY_SEC"] == "0" && config.environment()["PAUSE_AT_END"] == "0" && config.environment()["MIRROR_SELECTED"] == "1" && config.environment()["ASK_SOURCE"] == "0", "non-interactive environment")
 check(config.environment()["DRYRUN"] == "0", "dry run off")
-config.target2Name = "SSDport CH1"
+config.targets = ["HDD 2tb", "SSDport CH1", "C", "D"]
 config.dryRun = true
-check(config.targetLabels == ["TARGET1", "TARGET2"], "two labels with a second target")
-check(config.environment()["TARGET2_VOLUME_NAME"] == "SSDport CH1" && config.environment()["DRYRUN"] == "1", "second target and dry run passed through")
-check(config.volumeName(forLabel: "TARGET2") == "SSDport CH1", "label to volume name")
-config.target2Name = "HDD 2tb"
-check(config.validationProblems() == ["The two targets must be different drives."], "duplicate targets: \(config.validationProblems())")
-config.target2Name = "AZ"
+config.parallel = false
+check(config.targetLabels == ["TARGET1", "TARGET2", "TARGET3", "TARGET4"], "four labels")
+check(config.environment()["TARGET4_VOLUME_NAME"] == "D" && config.environment()["DRYRUN"] == "1" && config.environment()["PARALLEL_TARGETS"] == "0", "fourth target, dry run and one-at-a-time passed through")
+check(config.volumeName(forLabel: "TARGET3") == "C" && config.volumeName(forLabel: "TARGET5") == nil, "label to volume name")
+config.targets = ["HDD 2tb", "HDD 2tb"]
+check(config.validationProblems() == ["Targets must be different drives."], "duplicate targets: \(config.validationProblems())")
+config.targets = ["HDD 2tb", "AZ"]
 check(config.validationProblems() == ["The source cannot also be a target."], "source as target: \(config.validationProblems())")
-config.target2Name = ""
+config.targets = ["HDD 2tb", ""]
+check(config.validationProblems() == ["Choose a drive for every target, or remove the empty one."], "empty added target: \(config.validationProblems())")
+config.targets = ["HDD 2tb"]
+
+check(RunConfiguration.storedTargets(list: nil, first: "A", second: "B") == ["A", "B"], "old two-target settings are kept")
+check(RunConfiguration.storedTargets(list: nil, first: nil, second: nil) == [""], "a new user starts with one empty target")
+check(RunConfiguration.storedTargets(list: ["A", "B", "C", "D", "E"], first: "Z", second: nil) == ["A", "B", "C", "D"], "the saved list wins, capped at four")
 config.sourceName = ""
 config.subfolder = "../x"
 config.maxDelete = "lots"
@@ -164,7 +172,7 @@ config.maxDelete = "none"
 check(!config.validationProblems().contains("The deletion limit must be a whole number or \"none\"."), "\"none\" is an accepted deletion limit")
 
 // Append mode (APPEND_FROM): the configuration, and the script lines that differ from a mirror's.
-var appendConfig = RunConfiguration(sourceName: "", target1Name: "AZ", target2Name: "", subfolder: "34", dryRun: false, maxDelete: "lots", logDirectory: "/tmp/logs", mode: .append, appendFrom: "/Users/me/Movies/new")
+var appendConfig = RunConfiguration(sourceName: "", targets: ["AZ"], subfolder: "34", dryRun: false, maxDelete: "lots", logDirectory: "/tmp/logs", mode: .append, appendFrom: "/Users/me/Movies/new")
 check(appendConfig.validationProblems().isEmpty, "append needs no source drive and ignores the deletion limit: \(appendConfig.validationProblems())")
 check(appendConfig.environment()["APPEND_FROM"] == "/Users/me/Movies/new" && appendConfig.environment()["MAX_DELETE"] == "0", "append environment")
 appendConfig.sourceName = "AZ"
@@ -236,7 +244,7 @@ appendModel.complete(exitStatus: 0, stopped: false)
 let appendPlan = PlanReview(model: appendModel, isAppend: true)
 check(appendPlan.canProceed && appendPlan.line(for: appendPlan.items[0]) == "3 missing file(s), 1.2 MB to copy", "append plan line: \(appendPlan.line(for: appendPlan.items[0]))")
 
-var rootConfig = RunConfiguration(sourceName: "SSD", target1Name: "T", target2Name: "", subfolder: "34//", dryRun: false, maxDelete: "1000", logDirectory: "/tmp/logs")
+var rootConfig = RunConfiguration(sourceName: "SSD", targets: ["T"], subfolder: "34//", dryRun: false, maxDelete: "1000", logDirectory: "/tmp/logs")
 check(rootConfig.sourceRoot == "/Volumes/SSD/34", "source root drops trailing slashes")
 rootConfig.subfolder = "a/b"
 check(rootConfig.sourceRoot == "/Volumes/SSD/a/b", "source root keeps nested folders")

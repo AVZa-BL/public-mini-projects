@@ -33,7 +33,7 @@ only on an attached target are deleted.** This is not a bidirectional sync.
 ## Drive Mirror app (macOS)
 
 `app/` holds a native macOS app, **Drive Mirror.app**, that wraps the script:
-you pick the source and up to two targets from the mounted drives, press
+you pick the source and one to four targets (**Add target**) from the mounted drives, press
 Start, and watch two progress bars (all targets, and the current one with
 files, bytes and ETA), a line per target with its result, the script's log,
 and a final verdict: completed, completed with warnings, failed or stopped.
