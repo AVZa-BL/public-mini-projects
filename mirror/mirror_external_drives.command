@@ -112,13 +112,13 @@ process_tree() {
   done
 }
 
-# The tree is listed before anything is signalled, so that nothing is orphaned first. Listing takes time, so a
-# copy may start another process meanwhile: each job leads its own process group (set -m below), and the
-# group is signalled as well. A job that was just started, but not yet recorded in JOB_PIDS, is still in jobs -p.
+# The tree is listed first, so that nothing is orphaned; the job's process group is signalled too, for what starts meanwhile.
 # shellcheck disable=SC2317,SC2329
 stop_jobs() {
   local pid tree=""
-  JOB_PIDS="$JOB_PIDS $(jobs -p)"
+  for pid in $(jobs -p); do   # a job started but not yet recorded
+    case " $JOB_PIDS " in *" $pid "*) ;; *) JOB_PIDS="$JOB_PIDS $pid" ;; esac
+  done
   for pid in $JOB_PIDS; do tree="$tree $(process_tree "$pid")"; done
   for pid in $JOB_PIDS; do kill -TERM -- "-$pid" 2>/dev/null; done
   # shellcheck disable=SC2086  # One word per process ID.
@@ -1173,8 +1173,7 @@ mirror_target() {
   echo "ERROR: $label $JOB failed after $max_attempts attempt(s); last rsync status was $rsync_status."
 }
 
-# The script's own lines name their target and pass unchanged; everything else is marked, so that side-by-side
-# copies stay readable. A file name that happens to contain the label is not the script's own line.
+# The script's own lines name their target and pass unchanged; the rest are marked, so that side-by-side copies stay readable.
 prefix_lines() {
   local label=$1 line
   while IFS= read -r line || [ -n "$line" ]; do
@@ -1234,7 +1233,6 @@ for n in $target_numbers; do
 done
 for pid in $JOB_PIDS; do wait "$pid"; done
 JOB_PIDS=""
-set +m
 for n in $target_numbers; do collect_result "$n"; done
 
 echo "Drive Mirror finished at $(date '+%Y-%m-%d %H:%M:%S')"
