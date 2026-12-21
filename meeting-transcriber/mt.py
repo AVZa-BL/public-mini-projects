@@ -1451,7 +1451,8 @@ def _record(name, hours, device, system_device, live, notes, check):
         allowed = parse_languages(live.get("language"))
         names = [live.get("me", "You"), live.get("them", "Them")] if sys_wav else [None]
         live_tracks = [LiveTrack(str(wav), d, f".{k}" if sys_wav else "", wav, allowed, live.get("granularity", "auto"),
-                                 speaker_name(names[k - 1], ("You", "Them")[k - 1]) if sys_wav else None, engine_name())
+                                 speaker_name(names[k - 1], ("You", "Them")[k - 1]) if sys_wav else None, engine_name(),
+                                 mic=k == 1)
                        for k, (wav, _) in enumerate(tracks, 1)]
         worker = LiveWorker(live_tracks, targets=live.get("targets") or (), offline=live.get("offline", False),
                             hand_on=live.get("hand_on", False))
@@ -2503,12 +2504,13 @@ def with_notes(lines, notes):
 
 
 def transcribe_lines(src, language=None, track=None, granularity="auto", speaker=None, position=None, checkpoint=None,
-                     speakers=None, diarizer="sherpa", label="Speaker", context="media"):
+                     speakers=None, diarizer="sherpa", label="Speaker", context="media", mic=False):
     """The lines of one audio file (speaker, when given, is put on every line). granularity: auto or a key of GRANULARITY, how finely speech is cut into chunks. language: None = Whisper detects each chunk among all its languages; one language = forced for the whole file;
     several (a list or 'ru,en,de') = detected per chunk, but only among these (a language Whisper is sure of still wins, tagged as a guess).
     position: (track, tracks) of a call, for the progress. A chunk in which nothing was recognised becomes a note line, so the
     transcript shows where speech was lost; a note at the end says how much. context: "recording" (a recording or a
-    call) or "media" (an imported file), for screen_made_up."""
+    call) or "media" (an imported file), for screen_made_up; mic: the file is a microphone track (a recording's
+    audio.wav, a call's microphone; see made_up)."""
     from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     allowed = parse_languages(language) if isinstance(language, str) or language is None else list(language)
@@ -2590,7 +2592,7 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
             t0 = time.monotonic()
             try:
                 new = decode_chunk(engine, audio[a:b], a, allowed, forced, speaker, adaptive=resolved == "adaptive",
-                                   context=context, stats=signals)
+                                   context=context, stats=signals, mic=mic)
             except Exception as e:                     # one bad chunk must not cost the hours already done
                 failed += 1
                 print(f"warning: chunk {i} at {hms(a / RATE)} failed: {type(e).__name__}: {e}", file=sys.stderr)
@@ -2602,7 +2604,7 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
             hand_over_idle_llm()                       # a batch's next file: a model kept from the last one is not held idle
             chunk_times.append(time.monotonic() - last_tick)
         last_tick = time.monotonic()
-        screened = screen_made_up(new, context=context)   # also the lines of a checkpoint written before the screening existed
+        screened = screen_made_up(new, context=context, mic=mic)   # also a checkpoint's lines from before the screening
         new = without_made_up(screened)
         hidden.extend(l for l in screened if l.get("made_up"))
         made += len(screened) - len(new)
@@ -2717,10 +2719,11 @@ class LiveTrack:
     """One growing track: new samples are fed in, and once a stretch of speech is closed (a pause follows it, and the
     chunk is long enough) it is handed out as a chunk. The chunks and lines go to a live checkpoint, which the final
     pass continues from, so at the end only the tail is still to be decoded."""
-    def __init__(self, name, folder, tag, src, allowed, granularity, speaker, engine_name, position=None):
+    def __init__(self, name, folder, tag, src, allowed, granularity, speaker, engine_name, position=None, mic=False):
         import numpy as np
 
         self.name, self.speaker, self.position = name, speaker, position
+        self.mic = mic                                 # the microphone, not the computer's sound (made_up)
         self.allowed = allowed
         self.forced = allowed[0] if len(allowed) == 1 else None
         self.granularity = resolve_granularity(granularity, allowed)
@@ -2814,7 +2817,8 @@ class LiveTrack:
         signals, t0 = {}, clock()
         try:
             lines = decode_chunk(engine, self.audio[a - self.base:b - self.base], a, self.allowed, self.forced, self.speaker,
-                                 adaptive=self.granularity == "adaptive", context="recording", stats=signals)
+                                 adaptive=self.granularity == "adaptive", context="recording", stats=signals,
+                                 mic=getattr(self, "mic", False))
         except Exception as e:
             lines = [{"t": round(a / RATE, 1), "note": f"chunk failed ({type(e).__name__}: {e})"}]
         took = clock() - t0
@@ -4203,6 +4207,39 @@ NO_DURATION_S = 0.05
 LOOP_TIMES = 8
 LOOP_KEEP = 3
 LOOP_WORDS = 4
+# What the speech detector heard under a line just decoded (1.17.0, _hear): _sp, Silero's highest speech probability per
+# 32 ms frame from SPEECH_MARGIN_S before the line to SPEECH_MARGIN_S after it (Whisper's times can be off by a little);
+# _db, the line's level against the median level of its chunk's speech frames (probability 0.5 or more). Under
+# NO_SPEECH_P Silero hears no speech (its own end-of-speech threshold, faster-whisper's 0.5 - 0.15). In ten real
+# recordings (1.16.0) a short thanks on a microphone track with no speech heard was made up 17 times of 17, and a line
+# QUIET_DB or more under the speech with no speech heard 4 times of 5 (1 unsure). That audit measured the level against
+# the whole track's speech; a chunk being decoded knows only its own. No speech heard alone is no sign: 7 real lines
+# there were quiet speech or a quiet TV. A line whose window is cut off by its chunk's start or end gets no verdict:
+# Silero starts each chunk afresh, and a window cut short can miss the speech under a line whose times are off. Run
+# over those recordings in fixed 30 s tiles, the two rules marked 11 more lines, only 5 of them made up; in 30 s windows
+# centred on each line they marked 6, all made up.
+NO_SPEECH_P = 0.35
+SPEECH_MARGIN_S = 0.5
+QUIET_DB = -20.0
+# A full-window line: FULL_WINDOW_WORDS words or fewer spanning FULL_WINDOW_S or more of Whisper's 30 s window. In those
+# recordings all 12 were made up, and two of them stood over 30 s of the other side's clear speech: decode_chunk decodes
+# such a chunk again in pieces (_decode_again).
+FULL_WINDOW_S = 29.5
+FULL_WINDOW_WORDS = 20
+FULL_WINDOW = "a full-window line a retry in pieces gave again"
+# The retry's lines stand only when Whisper was sure enough of them: their mean log-probability (lines not marked made
+# up) is RETRY_LOGPROB or more, Whisper's own threshold for a failed decode (logprob_threshold in openai/whisper,
+# log_prob_threshold in faster-whisper). In those recordings the two retries that gave back the other side's speech
+# had means of -0.48 and -0.28; the one over speech in a language not on the list gave garbled lines at -2.14 (-1.81
+# with the listed languages only). Under it the full-window line stays marked made up and a note says the speech was
+# not recognised.
+RETRY_LOGPROB = -1.0
+FULL_WINDOW_UNSURE = "a full-window line over speech a retry in pieces did not recognise"
+# A piece decoded on its own (the retry's, or decode_chunk's adaptive re-cut's) has no retry left: a full-window line
+# from it is made up, and it does not count for the retry's mean. A piece is shorter than its chunk, so such a line is
+# timed into Whisper's padding past the piece's audio. Re-checked on those recordings, a retry's piece of 3.1 s once
+# (in 12 retries of that chunk) gave 19 words timed over 30 s, at -0.39 among garbled lines.
+FULL_WINDOW_PIECE = "a full-window line from a piece, timed past the piece's audio"
 
 
 def _has_word(text):
@@ -4243,6 +4280,20 @@ def _cut_loops(text):
             out.append(words[i])
             i += 1
     return " ".join(out) if cut else text
+
+
+def _full_window(line):
+    """Whether the line is a full-window line (FULL_WINDOW_S or more long, FULL_WINDOW_WORDS words or fewer)."""
+    end = line.get("end")
+    return bool(end) and end - line["t"] >= FULL_WINDOW_S and len(line.get("text", "").split()) <= FULL_WINDOW_WORDS
+
+
+def _mark_full_window(lines, why):
+    """The lines, each full-window line among them not marked made up yet now marked `why`."""
+    for line in lines:
+        if "text" in line and _full_window(line) and not line.get("made_up"):
+            line["made_up"] = why
+    return lines
 
 
 def _made_up_kind(sentence):
@@ -4315,13 +4366,16 @@ def _failed(line):
     return (line.get("_lp") is not None and line["_lp"] < -1.0) or (line.get("_cr") or 0.0) > 2.4
 
 
-def made_up(line, alone=True, audio_end=None, context="media"):
+def made_up(line, alone=True, audio_end=None, context="media", mic=False):
     """Why a spoken line is one Whisper made up on noise, or None. alone: it is the only spoken line of its chunk;
     audio_end: where the audio of its chunk (or piece) ends, in seconds (None: not known, as for a checkpoint's lines);
     context: "recording" (a recording or a call: a video's outro or channel plug is dropped by its text) or "media" (an
     imported file, which may be such a video: only with a sign that nobody said it). A meeting's outro and a short thanks
     are never dropped by their text alone. In every context a line without a letter or digit (_has_word) and a line
-    without duration (_no_duration) are made up."""
+    without duration (_no_duration) are made up. In a recording or a call, where the speech detector heard no speech
+    under a line just decoded (_sp under NO_SPEECH_P, see _hear), a short thanks on the microphone track (mic: a
+    recording's audio.wav or a call's microphone, never the computer's sound) is made up, and so is any line QUIET_DB
+    or more under its chunk's speech (_db)."""
     outro = ("media", "doubtful", "meeting")
     text = line.get("text") or ""
     kinds = _sentence_kinds(text)
@@ -4346,6 +4400,12 @@ def made_up(line, alone=True, audio_end=None, context="media"):
     short = whole == "short" or (all(k in ("short", *outro) for k in kinds) and "short" in kinds)
     if short and alone and over:
         return "thanks over near-silence"
+    heard = line.get("_sp")
+    if context == "recording" and heard is not None and heard < NO_SPEECH_P:
+        if short and mic:
+            return "thanks where no speech is heard"
+        if line.get("_db") is not None and line["_db"] <= QUIET_DB:
+            return "words where no speech is heard, far under the speech"
     return None
 
 
@@ -4370,26 +4430,26 @@ def _trim_credits(text, over=False, recording=False):
     return " ".join(parts) if parts else text
 
 
-def screen_made_up(lines, audio_end=None, context="media"):
+def screen_made_up(lines, audio_end=None, context="media", mic=False):
     """The lines of one chunk (or piece), with those Whisper made up on noise marked (`made_up`: why), credit
     sentences trimmed off the ends of real ones and decode loops cut (_cut_loops). The marked lines are kept in the
-    checkpoint (they are counted at the end) but never shown, translated or written. audio_end: where the chunk's audio ends, in seconds (decode_chunk
-    passes it; see made_up). The values only a fresh decode has (_lp, _temp, _cr) are removed. Running it again on the
-    same lines changes nothing."""
+    checkpoint (they are counted at the end) but never shown, translated or written. audio_end: where the chunk's audio
+    ends, in seconds (decode_chunk passes it; see made_up); mic: a microphone track (see made_up). The values only a
+    fresh decode has (_lp, _temp, _cr, _sp, _db) are removed. Running it again on the same lines changes nothing."""
     spoken = [l for l in lines if "text" in l]
     for line in spoken:
         if line.get("made_up"):
             continue
-        why = made_up(line, alone=len(spoken) == 1, audio_end=audio_end, context=context)
+        why = made_up(line, alone=len(spoken) == 1, audio_end=audio_end, context=context, mic=mic)
         if not why:
             trimmed = _cut_loops(_trim_credits(line["text"], _overhangs(line, audio_end), context == "recording"))
             if trimmed != line["text"]:                # what is left is screened too ('Спасибо.' timed 28 s past its audio)
                 line["text"] = trimmed
-                why = made_up(line, alone=len(spoken) == 1, audio_end=audio_end, context=context)
+                why = made_up(line, alone=len(spoken) == 1, audio_end=audio_end, context=context, mic=mic)
         if why:
             line["made_up"] = why
     for line in lines:
-        for key in ("_lp", "_temp", "_cr"):
+        for key in ("_lp", "_temp", "_cr", "_sp", "_db"):
             line.pop(key, None)
     return lines
 
@@ -4504,16 +4564,164 @@ def _finish_signals(stats):
         stats["cr"] = max(cr)
 
 
-def decode_chunk(engine, chunk, a, allowed, forced, speaker, adaptive=False, context="media", stats=None):
+_VAD = {}                                              # faster-whisper's get_vad_model -> probability function or None
+
+
+def _speech_probability():
+    """Silero's speech probability per 512-sample frame, as a function of a 1-D float32 array whose length is a multiple
+    of 512 (faster-whisper's own model: 1.2 takes the array as it is, 1.1 as one row of a batch), or None when it cannot
+    be loaded: lines then get no speech detector's verdict (_hear) and are screened without it, with one warning."""
+    try:
+        from faster_whisper.vad import get_vad_model
+    except Exception:
+        return None
+    if get_vad_model not in _VAD:
+        import numpy as np
+
+        _VAD[get_vad_model] = None
+        try:
+            model = get_vad_model()
+            probe = np.zeros(512 * 4, dtype="float32")
+            for shape in ((-1,), (1, -1)):
+                try:
+                    got = np.asarray(model(probe.reshape(shape))).reshape(-1)
+                except (AssertionError, ValueError):
+                    continue
+                if len(got) == 4:
+                    _VAD[get_vad_model] = lambda x, shape=shape: \
+                        np.asarray(model(x.reshape(shape)), dtype="float32").reshape(-1)
+                    break
+            else:
+                raise RuntimeError("its speech detector has an interface this program does not know")
+        except Exception as e:
+            print(f"warning: the speech detector's probabilities are not available ({type(e).__name__}: {e}); "
+                  "lines are screened without them", file=sys.stderr)
+    return _VAD[get_vad_model]
+
+
+def speech_frames(chunk, probabilities=True):
+    """Per 512-sample frame (32 ms) of a chunk: Silero's speech probability (None without the speech detector, or when
+    not asked for) and the level in dBFS, as numpy arrays."""
+    import numpy as np
+
+    x = np.asarray(chunk, dtype="float32").reshape(-1)
+    x = np.pad(x, (0, (-len(x)) % 512))
+    frames = x.reshape(-1, 512)
+    db = 20 * np.log10(np.sqrt((frames ** 2).mean(axis=1)) + 1e-9) if len(frames) else np.zeros(0)
+    model = _speech_probability() if probabilities and len(frames) else None
+    prob = None
+    if model is not None:
+        try:
+            prob = model(x)[:len(frames)]
+        except Exception as e:                         # a line without a verdict is screened as before
+            print(f"warning: the speech detector failed on a chunk ({type(e).__name__}: {e})", file=sys.stderr)
+    return prob, db
+
+
+def _hear(lines, frames, start):
+    """Puts the speech detector's verdict on the lines just decoded from a chunk starting at sample `start`, whose
+    frames are `frames` (speech_frames; None: nothing is put): _sp, the highest speech probability from SPEECH_MARGIN_S
+    before the line to SPEECH_MARGIN_S after its end (at least 0.3 s after its start), and _db, the line's level (the
+    energy mean of its frames) against the median level of the chunk's frames of probability 0.5 or more. A line whose
+    window starts before the chunk or ends after it gets neither: the window is cut short where Silero has just started.
+    screen_made_up uses them (made_up) and removes them."""
+    import numpy as np
+
+    prob, db = frames if frames is not None else (None, None)
+    if prob is None or not len(prob):
+        return lines
+    speech = np.sort(db[:len(prob)][prob >= 0.5])
+    reference = float(speech[len(speech) // 2]) if len(speech) else None
+    step = 512 / RATE
+    length = len(prob) * step
+    for line in lines:
+        if "text" not in line:
+            continue
+        t0 = line["t"] - start / RATE
+        t1 = max(line.get("end") or line["t"], line["t"] + 0.3) - start / RATE
+        if t0 - SPEECH_MARGIN_S < 0 or t1 + SPEECH_MARGIN_S > length:
+            continue                                   # cut off by the chunk's start or end: no verdict
+        i, j = max(0, int((t0 - SPEECH_MARGIN_S) / step)), min(len(prob), int(np.ceil((t1 + SPEECH_MARGIN_S) / step)))
+        if j > i:
+            line["_sp"] = float(prob[i:j].max())
+        i, j = max(0, int(t0 / step)), min(len(db), int(np.ceil(t1 / step)))
+        if reference is not None and j > i:
+            line["_db"] = float(10 * np.log10(np.mean(10 ** (db[i:j] / 10)) + 1e-18)) - reference
+    return lines
+
+
+def _quietest_cut(chunk, frames):
+    """Where to cut a chunk in two, in samples: at the quietest 32 ms frame of its middle third."""
+    import numpy as np
+
+    db = frames[1] if frames is not None else speech_frames(chunk, probabilities=False)[1]
+    lo, hi = len(db) // 3, max(len(db) // 3 + 1, 2 * len(db) // 3)
+    cut = (lo + int(np.argmin(db[lo:hi]))) * 512 if len(db) else len(chunk) // 2
+    return min(max(cut, 1), max(len(chunk) - 1, 1))
+
+
+def _decode_again(engine, chunk, a, allowed, forced, speaker, first, context, mic, frames):
+    """R3: a chunk whose screened lines (`first`) hold a full-window line (_full_window) not marked made up, decoded
+    again in pieces: those the finest re-cut finds (pauses of 200 ms, at least 1 s, as decode_chunk's adaptive re-cut),
+    or, when it finds fewer than two, the chunk's two halves cut at its quietest frame in the middle third. When the
+    pieces give other words, they stand, each piece screened on its own: Whisper had put the short line in place of what
+    was said. A full-window line from a piece is marked made up (FULL_WINDOW_PIECE): no retry is left for it. When what
+    they give past the screening is the same words (outro_key) or nothing, `first` stands with its full-window lines
+    marked made up. When their lines not marked made up have a mean log-probability under
+    RETRY_LOGPROB (lines with none reported are not counted), `first` stands too, its full-window lines marked made up,
+    each followed by a note that the speech under it was not recognised. Each piece is one more Whisper pass, only for
+    such a chunk."""
+    def words(lines):
+        return outro_key({"text": " ".join(l["text"] for l in lines if "text" in l and not l.get("made_up"))})
+
+    pieces = [tuple(p) for p in group_spans(speech_spans(chunk, 0, GRANULARITY["finest"][1]),
+                                            min_s=GRANULARITY["finest"][0])]
+    if len(pieces) < 2:
+        cut = _quietest_cut(chunk, frames)
+        pieces = [(0, cut), (cut, len(chunk))]
+    new, logprobs = [], []
+    for ps, pe in pieces:
+        piece = engine.analyse(chunk[ps:pe], detect=forced is None)
+        segs, lang, conf, guess = decode_unit(engine, piece, allowed, forced)
+        lines = segment_lines(segs, a + ps, lang, conf, guess, speaker)
+        known = [(l, l["_lp"]) for l in lines if l.get("_lp") is not None]   # screen_made_up removes _lp
+        lines = _mark_full_window(screen_made_up(_hear(lines, frames, a), (a + pe) / RATE, context, mic),
+                                  FULL_WINDOW_PIECE)          # before the mean: it does not count for the retry
+        logprobs += [lp for l, lp in known if not l.get("made_up")]
+        if not lines:                                  # a piece that gave nothing is said, as in the adaptive re-cut
+            lines = [{"t": round((a + ps) / RATE, 1), "note": f"speech not recognised for {round((pe - ps) / RATE)} s"}]
+        new.extend(lines)
+    said = words(new)
+    again = not said or said == words(first)
+    unsure = not again and bool(logprobs) and sum(logprobs) / len(logprobs) < RETRY_LOGPROB
+    if again or unsure:
+        out = []
+        for line in first:
+            out.append(line)
+            if "text" in line and _full_window(line) and not line.get("made_up"):
+                line["made_up"] = FULL_WINDOW_UNSURE if unsure else FULL_WINDOW
+                if unsure:                             # its span, up to the chunk's end (Whisper may time it past)
+                    span = min(line["end"], (a + len(chunk)) / RATE) - line["t"]
+                    out.append({"t": line["t"], "note": f"speech not recognised for {round(span)} s"})
+        return out
+    return new
+
+
+def decode_chunk(engine, chunk, a, allowed, forced, speaker, adaptive=False, context="media", stats=None, mic=False):
     """The lines of one chunk starting at sample a: language decision, decoding, notes for a chunk without a result.
     adaptive: when the chunk's language probabilities look mixed (looks_mixed), it is re-cut at the finest settings
     (pauses of 200 ms, pieces of at least 1 s) and, when that gives two or more pieces, each piece gets its own language
-    decision and decoding, so a switch inside the chunk gets its own tag; with one piece the chunk is decoded as it is.
+    decision and decoding, so a switch inside the chunk gets its own tag (a full-window line from a piece is made up:
+    FULL_WINDOW_PIECE); with one piece the chunk is decoded as it is.
     The re-cut is a VAD pass over at most 30 s (well under a second); each piece is one more Whisper pass.
-    context: "recording" (a recording or a call) or "media" (an imported file), for screen_made_up. stats, when a dict,
-    gets the chunk's mean log-probability (lp), highest fallback temperature (temp) and compression ratio (cr) for the
+    context: "recording" (a recording or a call) or "media" (an imported file), for screen_made_up; in a recording the
+    speech detector's verdict goes on each line first (speech_frames, _hear: one Silero pass over the chunk, measured
+    at about 0.06 s for 30 s on a server CPU). mic: the track is a microphone (see made_up). A chunk whose decode gave a
+    full-window line is decoded again in pieces (_decode_again). stats, when a dict, gets the chunk's mean
+    log-probability (lp), highest fallback temperature (temp) and compression ratio (cr) of its first decode for the
     telemetry; the lines are the same either way."""
     state = engine.analyse(chunk, detect=forced is None)
+    frames = speech_frames(chunk) if context == "recording" else None
     if adaptive and not forced and looks_mixed(state.probs):
         spans = speech_spans(chunk, 0, GRANULARITY["finest"][1])
         pieces = [tuple(p) for p in group_spans(spans, min_s=GRANULARITY["finest"][0])]
@@ -4524,7 +4732,8 @@ def decode_chunk(engine, chunk, a, allowed, forced, speaker, adaptive=False, con
                 segs, lang, conf, guess = decode_unit(engine, piece, allowed, forced)
                 lines = segment_lines(segs, a + ps, lang, conf, guess, speaker)
                 _add_signals(stats, lines)
-                lines = screen_made_up(lines, (a + pe) / RATE, context)
+                lines = _mark_full_window(screen_made_up(_hear(lines, frames, a), (a + pe) / RATE, context, mic),
+                                          FULL_WINDOW_PIECE)
                 if not lines:                          # a piece that gave nothing is said, like a chunk that gave nothing
                     lines = [{"t": round((a + ps) / RATE, 1), "note": f"speech not recognised for {round((pe - ps) / RATE)} s"}]
                 new.extend(lines)
@@ -4534,7 +4743,9 @@ def decode_chunk(engine, chunk, a, allowed, forced, speaker, adaptive=False, con
     new = segment_lines(segs, a, lang, conf, guess, speaker)
     _add_signals(stats, new)
     _finish_signals(stats)
-    new = screen_made_up(new, (a + len(chunk)) / RATE, context)
+    new = screen_made_up(_hear(new, frames, a), (a + len(chunk)) / RATE, context, mic)
+    if any("text" in l and _full_window(l) and not l.get("made_up") for l in new):
+        new = _decode_again(engine, chunk, a, allowed, forced, speaker, new, context, mic, frames)
     if not new:
         new.append({"t": round(a / RATE, 1), "note": f"speech not recognised for {round(len(chunk) / RATE)} s"})
     return new
@@ -4586,8 +4797,10 @@ def transcribe(src, d, language=None, track=None, granularity="auto", notes=None
     speakers ("auto" or a number) labels who spoke."""
     if EVENTS:
         ev("FOLDER", d)
+    context = screening_context(src, d)                # a recording's audio.wav is its microphone
     lines = in_time_order(header_notes(notes) + transcribe_lines(src, language, track, granularity, checkpoint=d, speakers=speakers,
-                                                                 diarizer=diarizer, context=screening_context(src, d)))
+                                                                 diarizer=diarizer, context=context,
+                                                                 mic=context == "recording"))
     doc = {"source": str(src), "whisper": WHISPER, "lines": lines, "translations": {}}
     _keep_outputs(d, doc)
     _save(d, doc)
@@ -4615,7 +4828,7 @@ def follow(paths, d, language=None, granularity="auto", me="You", them="Them", t
     for k, path in enumerate(paths, 1):
         tag = f".{k}" if len(paths) > 1 else ""
         speaker = speaker_name(names[k - 1], ("You", "Them")[k - 1]) if len(paths) > 1 else None
-        tracks.append(LiveTrack(str(path), d, tag, path, allowed, granularity, speaker, engine_name()))
+        tracks.append(LiveTrack(str(path), d, tag, path, allowed, granularity, speaker, engine_name(), mic=k == 1))
         handles.append(None)
     parent, app = os.getppid(), _env_pid("MT_PARENT_PID")       # the app that started it (see the docstring)
     worker = LiveWorker(tracks, targets=targets, offline=offline)
@@ -4794,6 +5007,7 @@ def transcribe_call(mic, system, d, me="You", them="Them", language=None, granul
         ev("FOLDER", d)
         ev("STAGE", "Transcribing your microphone (track 1 of 2)")
     mine = transcribe_lines(mic, language, None, granularity, position=(1, 2), checkpoint=d, context="recording",
+                            mic=True,
                             **({} if speakers is None else dict(speakers="auto", diarizer=diarizer, label=speaker_name(me, "You"))))
     if speakers is not None:
         mine = one_voice_plain(mine)

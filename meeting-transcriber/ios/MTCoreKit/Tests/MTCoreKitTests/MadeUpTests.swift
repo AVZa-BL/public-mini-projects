@@ -26,7 +26,7 @@ final class MadeUpTests: XCTestCase {
 
     func testEveryMadeUpVector() {
         let vectors = Fixtures.madeUpVectors.array
-        XCTAssertEqual(vectors.count, 498)
+        XCTAssertEqual(vectors.count, 500)
         var failures: [String] = []
         for v in vectors {
             let text = v["text"].string!
@@ -50,7 +50,7 @@ final class MadeUpTests: XCTestCase {
 
     func testMatchKey() {
         let vectors = core["match_key"].array
-        XCTAssertEqual(vectors.count, 498)
+        XCTAssertEqual(vectors.count, 500)
         for v in vectors { assertSameText(rules.matchKey(v["text"].string!), v["key"].string, "\(v["text"])") }
     }
 
@@ -73,7 +73,7 @@ final class MadeUpTests: XCTestCase {
 
     func testOutroKey() {
         let vectors = core["outro_key"].array
-        XCTAssertEqual(vectors.count, 498)
+        XCTAssertEqual(vectors.count, 500)
         for v in vectors {
             let line = TranscriptLine(t: 0, lang: "ru", conf: 1, text: v["text"].string!)
             assertSameText(rules.outroKey(v["text"].string!), v["key"].string, "\(v["text"])")
@@ -112,7 +112,7 @@ final class MadeUpTests: XCTestCase {
 
     func testCutLoops() {
         let vectors = core["cut_loops"].array
-        XCTAssertEqual(vectors.count, 498)
+        XCTAssertEqual(vectors.count, 500)
         var cut = 0
         for v in vectors {
             let got = rules.cutLoops(v["text"].string!)

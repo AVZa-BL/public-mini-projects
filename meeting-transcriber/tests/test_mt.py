@@ -1213,6 +1213,311 @@ def test_a_cut_loop_of_a_videos_phrase_is_still_dropped_in_a_recording():
         "a video's outro or channel plug"
 
 
+# ---------- 1.17.0: what the speech detector heard under a line (R4, R7) and full-window lines (R3) ----------
+def _heard(text, sp, db=None, t=0.0, end=None):
+    line = dict(_said(text, t, end), _sp=sp)
+    if db is not None:
+        line["_db"] = db
+    return line
+
+
+SILENT_THANKS = "thanks where no speech is heard"
+QUIET_WORDS = "words where no speech is heard, far under the speech"
+
+
+@pytest.mark.parametrize("text", ["Thank you.", "Thanks so much!", "Спасибо.", "Danke schön.", "Mulțumesc.", "Bye.", "Music"])
+def test_a_short_thanks_on_the_microphone_where_no_speech_is_heard_is_made_up(text):
+    """R4: in ten real recordings a short thanks on a microphone track where Silero heard no speech (probability under
+    0.35 from 0.5 s before the line to 0.5 s after it) was made up 17 times of 17. The sign is the silence: the text
+    alone never drops it (speech heard, the computer's sound, an imported file, no verdict at all)."""
+    for sp in (0.0, 0.2, 0.349):
+        assert mt.made_up(_heard(text, sp), alone=False, context="recording", mic=True) == SILENT_THANKS
+    assert mt.made_up(_heard(text, 0.35), alone=False, context="recording", mic=True) is None
+    assert mt.made_up(_heard(text, 0.2), alone=False, context="recording", mic=False) is None
+    assert mt.made_up(_heard(text, 0.2), alone=False, context="media", mic=True) is None
+    assert mt.made_up(_said(text), alone=False, context="recording", mic=True) is None
+
+
+@pytest.mark.parametrize("text", ["I think so.", "Да.", "Thank you for coming, everyone, let's begin.", "You."])
+def test_no_speech_heard_alone_never_drops_a_line(text):
+    """7 real lines in those recordings had no speech heard (quiet speech, a quiet TV): only a short thanks on the
+    microphone (R4) or a line also far under the speech (R7) goes."""
+    for mic in (True, False):
+        assert mt.made_up(_heard(text, 0.05), alone=False, context="recording", mic=mic) is None
+        assert mt.made_up(_heard(text, 0.05, -19.9), alone=False, context="recording", mic=mic) is None
+
+
+def test_words_far_under_the_speech_where_no_speech_is_heard_are_made_up_in_a_recording():
+    """R7: a line 20 dB or more under its chunk's speech with no speech heard (4 of 5 made up, 1 unsure); on both tracks
+    of a call, never in an imported file, never with speech heard."""
+    line = lambda sp, db: _heard("I think we should go now.", sp, db)
+    for mic in (True, False):
+        assert mt.made_up(line(0.1, -20.0), alone=False, context="recording", mic=mic) == QUIET_WORDS
+        assert mt.made_up(line(0.34, -45.0), alone=False, context="recording", mic=mic) == QUIET_WORDS
+    assert mt.made_up(line(0.1, -19.9), alone=False, context="recording") is None
+    assert mt.made_up(line(0.35, -45.0), alone=False, context="recording") is None
+    assert mt.made_up(line(0.1, -45.0), alone=False, context="media") is None
+    assert mt.made_up(dict(line(0.1, -45.0), _sp=None), alone=False, context="recording") is None
+
+
+def test_the_speech_detectors_verdict_never_leaves_the_screening():
+    lines = mt.screen_made_up([_heard("Thank you.", 0.1, -5.0), _heard("Yes, let's start.", 0.9, 0.0, 2.0)], 4.0,
+                              "recording", mic=True)
+    assert lines[0]["made_up"] == SILENT_THANKS and "made_up" not in lines[1]
+    assert not any(k in l for l in lines for k in ("_sp", "_db"))
+    assert mt.screen_made_up([dict(l) for l in lines], 4.0, "recording", mic=True) == lines
+
+
+def _frames(seconds, *stretches):
+    """Frames of a chunk (speech_frames' layout): every 32 ms frame at -70 dBFS with probability 0, then each stretch
+    (from s, to s, probability, dBFS) laid over it."""
+    import numpy as np
+    step = 512 / mt.RATE
+    n = int(np.ceil(seconds / step))
+    prob, db = np.zeros(n, dtype="float32"), np.full(n, -70.0)
+    for a, b, p, level in stretches:
+        prob[int(a / step):int(b / step)] = p
+        db[int(a / step):int(b / step)] = level
+    return prob, db
+
+
+def test_hear_takes_the_highest_speech_probability_around_a_line_and_its_level_against_the_chunks_speech():
+    frames = _frames(10, (1, 3, 0.9, -20.0), (6, 8, 0.1, -50.0))
+    start = 100 * mt.RATE                                                # the chunk starts at 100 s
+    lines = [{"t": 101.0, "end": 103.0, "text": "real"}, {"t": 106.0, "end": 108.0, "text": "quiet"},
+             {"t": 104.0, "note": "a note"}, {"t": 102.0, "end": 102.0, "text": "short"}, {"t": 104.6, "end": 105.6, "text": "near"}]
+    mt._hear(lines, frames, start)
+    assert lines[0]["_sp"] == pytest.approx(0.9) and lines[0]["_db"] == pytest.approx(0.0, abs=0.1)
+    assert lines[1]["_sp"] == pytest.approx(0.1) and lines[1]["_db"] == pytest.approx(-30.0, abs=0.01)
+    assert "_sp" not in lines[2] and "_db" not in lines[2]
+    assert lines[3]["_sp"] == pytest.approx(0.9)                          # no duration: 0.3 s are looked at, and the margin
+    assert lines[4]["_sp"] == pytest.approx(0.1)                          # the quiet stretch begins within 0.5 s after it
+    assert lines[4]["_db"] == pytest.approx(-50.0)                        # its own frames only (-70 dBFS), no margin
+    plain = [{"t": 101.0, "end": 103.0, "text": "real"}]
+    assert mt._hear([dict(l) for l in plain], None, start) == plain        # an imported file: no verdict
+    assert mt._hear([dict(l) for l in plain], (None, frames[1]), start) == plain   # no speech detector
+    silent = mt._hear([dict(l) for l in plain], _frames(10, (6, 8, 0.1, -50.0)), start)
+    assert silent[0]["_sp"] == 0.0 and "_db" not in silent[0]           # no speech frame in the chunk: no level reference
+
+
+def test_hear_gives_no_verdict_where_a_lines_window_is_cut_off_by_its_chunk():
+    """Silero starts each chunk afresh: a line whose window (0.5 s before it to 0.5 s after it) starts before its chunk
+    or ends after it gets neither _sp nor _db. Run over real recordings in fixed 30 s tiles, R4 and R7 marked 11 more
+    lines, only 5 of them made up; in windows centred on each line, 6, all made up."""
+    frames = _frames(10, (5, 6, 0.9, -20.0))                              # 313 frames: 10.016 s
+    start = 100 * mt.RATE
+    lines = [{"t": 100.4, "end": 101.0, "text": "early"}, {"t": 100.5, "end": 101.0, "text": "first"},
+             {"t": 108.0, "end": 109.5, "text": "last"}, {"t": 108.0, "end": 109.6, "text": "late"},
+             {"t": 109.4, "text": "no end"}]                              # 0.3 s are looked at: to 110.2 s
+    mt._hear(lines, frames, start)
+    assert [("_sp" in l, "_db" in l) for l in lines] == [(False, False), (True, True), (True, True), (False, False),
+                                                         (False, False)]
+
+
+def test_a_quiet_thanks_at_a_chunks_edge_is_screened_as_without_the_speech_detector(monkeypatch):
+    import numpy as np
+    monkeypatch.setattr(mt, "speech_frames", lambda c, probabilities=True: _frames(len(c) / mt.RATE, (2, 4, 0.9, -20.0)))
+    for at, why in ((0.2, None), (0.6, SILENT_THANKS), (5.0, SILENT_THANKS), (5.4, None)):
+        segs = [{"start": 2.0, "end": 3.5, "text": " Yes, let's start."}, {"start": at, "end": at + 0.5, "text": " Thank you."}]
+        lines = mt.decode_chunk(FakeEngine([([("en", .9)], segs)]), np.zeros(16000 * 6, dtype="float32"), 0, ["en"], "en",
+                                None, context="recording", mic=True)
+        assert [l.get("made_up") for l in lines] == [None, why], at
+
+
+def test_the_speech_probability_comes_from_faster_whispers_own_model_or_not_at_all(monkeypatch, capsys):
+    import numpy as np
+    calls = []
+
+    def batch_model(x):                                                   # faster-whisper 1.1: one row of a batch
+        assert x.ndim == 2
+        calls.append(x.shape)
+        return np.full((x.shape[1] // 512, 1), 0.7, dtype="float32")
+    vad = SimpleNamespace(VadOptions=lambda **kw: None, get_speech_timestamps=lambda a, o: [],
+                          get_vad_model=functools.lru_cache(lambda: batch_model))
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(vad=vad))
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
+    prob, db = mt.speech_frames(np.zeros(16000, dtype="float32"))
+    assert len(prob) == len(db) == 32 and float(prob.max()) == pytest.approx(0.7)
+    assert db[0] == pytest.approx(-180.0)                                 # silence: 20 log10(1e-9)
+    assert mt.speech_frames(np.zeros(16000, dtype="float32"), probabilities=False)[0] is None
+    assert calls[-1] == (1, 16384)                                        # padded to whole frames
+    no_model = SimpleNamespace(VadOptions=lambda **kw: None, get_speech_timestamps=lambda a, o: [])   # as in CI's stand-ins
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", no_model)
+    assert mt.speech_frames(np.zeros(16000, dtype="float32"))[0] is None
+    broken = SimpleNamespace(VadOptions=lambda **kw: None, get_speech_timestamps=lambda a, o: [],
+                             get_vad_model=functools.lru_cache(lambda: (_ for _ in ()).throw(RuntimeError("no onnxruntime"))))
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", broken)
+    assert mt.speech_frames(np.zeros(16000, dtype="float32"))[0] is None
+    assert mt.speech_frames(np.zeros(16000, dtype="float32"))[0] is None
+    assert capsys.readouterr().err.count("speech detector's probabilities are not available") == 1
+
+
+def test_decode_chunk_screens_a_recordings_lines_with_what_the_speech_detector_heard(monkeypatch):
+    import numpy as np
+    chunk = np.zeros(16000 * 6, dtype="float32")
+    looked = []
+    monkeypatch.setattr(mt, "speech_frames", lambda c, probabilities=True: looked.append(len(c)) or
+                        _frames(6, (0, 2, 0.9, -20.0), (3.5, 4.5, 0.05, -25.0)))
+    segs = [{"start": 0.2, "end": 1.8, "text": " Yes, let's start."}, {"start": 3.5, "end": 4.5, "text": " Thank you."}]
+    run = lambda **k: mt.decode_chunk(FakeEngine([([("en", .9)], segs)]), chunk, 0, ["en"], "en", None, **k)
+    mine = run(context="recording", mic=True)
+    assert [l.get("made_up") for l in mine] == [None, SILENT_THANKS]
+    assert not any(k in l for l in mine for k in ("_sp", "_db"))
+    theirs = run(context="recording")                                    # the computer's sound: 5 dB under is no sign
+    assert [l.get("made_up") for l in theirs] == [None, None]
+    assert looked == [len(chunk), len(chunk)]
+    assert [l.get("made_up") for l in run(context="media", mic=True)] == [None, None]
+    assert looked == [len(chunk), len(chunk)], "an imported file costs no speech detector pass"
+
+
+class WindowEngine:
+    """Scripted per (start second, length in whole seconds) of what it is given (the samples carry their second, as
+    for PieceEngine); a key it does not know gives nothing."""
+    name = "fake"
+
+    def __init__(self, script):
+        self.script, self.decoded = script, []
+
+    def analyse(self, chunk, detect=True):
+        return SimpleNamespace(key=(int(chunk[0]), round(len(chunk) / mt.RATE)), probs=[("en", .9)] if detect else None)
+
+    def decode(self, state, language):
+        self.decoded.append(state.key)
+        return [dict(s) for s in self.script.get(state.key, [])]
+
+
+def _window_chunk(monkeypatch, spans):
+    """A 30 s chunk at the start of its track and the finest re-cut's spans inside it (seconds); no speech detector."""
+    import numpy as np
+    monkeypatch.setattr(mt, "speech_spans", lambda audio, start, pause_ms, window_s=None:
+                        [{"start": int(a * mt.RATE), "end": int(b * mt.RATE)} for a, b in spans])
+    monkeypatch.setattr(mt, "speech_frames", lambda c, probabilities=True: (None, _frames(30, (12.0, 12.032, 0.0, -90.0))[1]))
+    return np.repeat(np.arange(30, dtype="float32"), mt.RATE)
+
+
+FULL = {"start": 0.0, "end": 30.0, "text": " Thank you."}
+
+
+@pytest.mark.parametrize("context", ["recording", "media"])
+def test_a_full_window_line_is_decoded_again_in_pieces_and_what_they_say_stands(monkeypatch, context):
+    """R3: one short line over the whole 30 s window was made up 12 times of 12 in ten real recordings, twice over 30 s
+    of the other side's clear speech: the chunk is decoded again in pieces, whose words then stand."""
+    chunk = _window_chunk(monkeypatch, [(0.5, 12.5), (15.0, 30.0)])
+    engine = WindowEngine({(0, 30): [FULL], (0, 12): [{"start": 0.6, "end": 11.0, "text": " So the plan for next week is this."}],
+                           (15, 15): [{"start": 0.2, "end": 9.0, "text": " And the budget is fine."}]})
+    lines = mt.decode_chunk(engine, chunk, 0, ["en"], "en", None, context=context)
+    assert [(l["t"], l["text"]) for l in lines] == [(1.1, "So the plan for next week is this."), (15.2, "And the budget is fine.")]
+    assert engine.decoded == [(0, 30), (0, 12), (15, 15)]
+
+
+@pytest.mark.parametrize("again", [[FULL], [{"start": 2.0, "end": 3.0, "text": " thank you"}], [],
+                                   [{"start": 2.0, "end": 3.0, "text": " thank you", "logprob": -2.0}]])
+def test_a_full_window_line_the_pieces_say_again_or_not_at_all_is_made_up(monkeypatch, again):
+    chunk = _window_chunk(monkeypatch, [(0.5, 12.5), (15.0, 30.0)])
+    engine = WindowEngine({(0, 30): [FULL], (0, 12): again})
+    lines = mt.decode_chunk(engine, chunk, 0, ["en"], "en", None, context="recording")
+    assert lines == [{"t": 0.0, "end": 30.0, "lang": "en", "conf": 1.0, "text": "Thank you.", "made_up": mt.FULL_WINDOW}]
+    assert engine.decoded == [(0, 30), (0, 12), (15, 15)]
+
+
+PLAN, BUDGET = " So the plan for next week is this.", " And the budget is fine."
+
+
+@pytest.mark.parametrize("lp, stands", [(-0.28, True), (-1.0, True), (-1.01, False), (-2.14, False)])
+def test_a_retry_in_pieces_stands_only_when_whisper_was_sure_enough_of_it(monkeypatch, lp, stands):
+    """Safeguard for R3: in real recordings the two retries that gave back the other side's speech had a mean
+    log-probability of -0.48 and -0.28; the one over speech in a language not on the list gave garbled lines at -2.14.
+    Under -1.0 (Whisper's own threshold for a failed decode) the full-window line stays made up and a note says the
+    speech under it was not recognised."""
+    chunk = _window_chunk(monkeypatch, [(0.5, 12.5), (15.0, 30.0)])
+    engine = WindowEngine({(0, 30): [FULL], (0, 12): [{"start": 0.6, "end": 11.0, "text": PLAN, "logprob": lp - 0.5}],
+                           (15, 15): [{"start": 0.2, "end": 9.0, "text": BUDGET, "logprob": lp + 0.5}]})
+    lines = mt.decode_chunk(engine, chunk, 0, ["en"], "en", None, context="recording")
+    assert engine.decoded == [(0, 30), (0, 12), (15, 15)]
+    if stands:
+        assert [l["text"] for l in lines] == [PLAN.strip(), BUDGET.strip()]
+    else:
+        assert lines == [{"t": 0.0, "end": 30.0, "lang": "en", "conf": 1.0, "text": "Thank you.", "made_up": mt.FULL_WINDOW_UNSURE},
+                         {"t": 0.0, "note": "speech not recognised for 30 s"}]
+
+
+def test_a_retrys_lines_made_up_or_without_a_log_probability_do_not_count_against_it(monkeypatch):
+    chunk = _window_chunk(monkeypatch, [(0.5, 12.5), (15.0, 30.0)])
+    engine = WindowEngine({(0, 30): [FULL], (0, 12): [{"start": 0.6, "end": 11.0, "text": PLAN, "logprob": -0.4},
+                                                      {"start": 11.0, "end": 11.5, "text": " Субтитры сделал DimaTorzok", "logprob": -3.0}],
+                           (15, 15): [{"start": 0.2, "end": 9.0, "text": BUDGET}]})
+    lines = mt.decode_chunk(engine, chunk, 0, ["en"], "en", None, context="recording")
+    assert [l["text"] for l in lines if not l.get("made_up")] == [PLAN.strip(), BUDGET.strip()]
+    assert [l["made_up"] for l in lines if l.get("made_up")] == ["a subtitle credit"]
+
+
+@pytest.mark.parametrize("lp, stands", [(-0.5, True), (-1.5, False)])
+def test_a_full_window_line_from_a_retrys_piece_is_made_up_and_does_not_count_for_the_retry(monkeypatch, lp, stands):
+    """Re-checked on real recordings, a retry's piece of 3.1 s once gave 19 words timed over 30 s, at a log-probability of
+    -0.39 among garbled lines: no retry is left for such a line, so it is made up and does not lift the retry's mean
+    (here -0.3 with -1.5 would be -0.9, over RETRY_LOGPROB)."""
+    chunk = _window_chunk(monkeypatch, [(0.5, 12.5), (15.0, 30.0)])
+    engine = WindowEngine({(0, 30): [FULL], (0, 12): [{"start": 0.0, "end": 30.0, "text": " So we said that.", "logprob": -0.3}],
+                           (15, 15): [{"start": 0.2, "end": 9.0, "text": BUDGET, "logprob": lp}]})
+    lines = mt.decode_chunk(engine, chunk, 0, ["en"], "en", None, context="recording")
+    assert engine.decoded == [(0, 30), (0, 12), (15, 15)]
+    if stands:
+        assert [(l["t"], l["text"], l.get("made_up")) for l in lines] == [(0.5, "So we said that.", mt.FULL_WINDOW_PIECE),
+                                                                         (15.2, BUDGET.strip(), None)]
+    else:
+        assert lines == [{"t": 0.0, "end": 30.0, "lang": "en", "conf": 1.0, "text": "Thank you.", "made_up": mt.FULL_WINDOW_UNSURE},
+                         {"t": 0.0, "note": "speech not recognised for 30 s"}]
+
+
+def test_a_full_window_line_from_a_piece_of_the_adaptive_re_cut_is_made_up(monkeypatch):
+    import numpy as np
+    monkeypatch.setattr(mt, "speech_spans", _piece_spans)
+    monkeypatch.setitem(PieceEngine.SCRIPT, (3, 2), ([("ru", .9), ("en", .05)], [{"start": 0.1, "end": 30.1, "text": " привет"}]))
+    engine = PieceEngine()
+    lines = mt.decode_chunk(engine, np.repeat(np.arange(6, dtype="float32"), mt.RATE), 0, [], None, None, adaptive=True)
+    assert engine.decoded == [((0, 3), "en"), ((3, 2), "ru")]
+    assert [(l["t"], l["text"], l.get("made_up")) for l in lines] == [(0.2, "hello", None), (3.6, "привет", mt.FULL_WINDOW_PIECE)]
+
+
+def test_a_full_window_chunk_without_a_pause_is_cut_at_its_quietest_frame(monkeypatch):
+    chunk = _window_chunk(monkeypatch, [(0.0, 30.0)])                     # one span: halves, cut at the dip at 12 s
+    engine = WindowEngine({(0, 30): [FULL], (12, 18): [{"start": 1.0, "end": 4.0, "text": " Can you hear me now?"}]})
+    lines = mt.decode_chunk(engine, chunk, 0, ["en"], "en", None, context="recording")
+    assert engine.decoded == [(0, 30), (0, 12), (12, 18)]
+    assert [l.get("text") or l["note"] for l in lines] == ["speech not recognised for 12 s", "Can you hear me now?"]
+
+
+@pytest.mark.parametrize("line", [dict(FULL, end=29.4), dict(FULL, text=" " + " ".join(f"w{i}" for i in range(21))),
+                                  dict(FULL, text=" Субтитры сделал DimaTorzok")])
+def test_only_a_short_full_window_line_not_yet_made_up_is_decoded_again(monkeypatch, line):
+    chunk = _window_chunk(monkeypatch, [(0.5, 12.5), (15.0, 30.0)])
+    engine = WindowEngine({(0, 30): [line]})
+    mt.decode_chunk(engine, chunk, 0, ["en"], "en", None, context="recording")
+    assert engine.decoded == [(0, 30)]
+
+
+def test_only_a_microphone_track_is_screened_as_one(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(mt, "transcribe_lines", lambda *a, **k: seen.append((k.get("context"), k.get("mic", False)))
+                        or [{"t": 0.0, "lang": "en", "conf": 1.0, "text": "x"}])
+    d = tmp_path / "20261127-100000-call"
+    d.mkdir()
+    mt.transcribe(d / "audio.wav", d)                                      # record's own audio.wav is its microphone
+    mt.transcribe(tmp_path / "talk.mp4", d)
+    mt.transcribe_call(d / "mic.wav", d / "system.wav", d)
+    assert seen == [("recording", True), ("media", False), ("recording", True), ("recording", False)]
+    assert mt.LiveTrack("x.wav", tmp_path, ".1", tmp_path / "x.wav", ["en"], "normal", "You", mt.engine_name(), mic=True).mic
+    assert not mt.LiveTrack("x.wav", tmp_path, ".2", tmp_path / "x.wav", ["en"], "normal", "Them", mt.engine_name()).mic
+    kinds = []
+    monkeypatch.setattr(mt, "decode_chunk", lambda *a, mic=False, **k: kinds.append(mic) or [_said("Да.")])
+    for mic in (True, False):
+        track = SimpleNamespace(pending=[(0, 16000 * 6)], chunks=[(0, 16000 * 6)], base=0, audio=list(range(16000 * 6)), allowed=["ru"],
+                                forced="ru", speaker=None, granularity="normal", covered=16000 * 6, fed=16000 * 6, mic=mic,
+                                _settle=lambda: None, cp=SimpleNamespace(record=lambda i, lines: None))
+        mt.LiveTrack.decode(track, None)
+    assert kinds == [True, False]
+
+
 def _replay_screen_cases(context):
     """The harvested lines (tests/data/screen_cases.jsonl: 440 lines that large-v3-turbo int8 gave through mt.py's own
     live and batch paths on 35 synthetic cases of noise, wordless voice and real speech) screened again as decode_chunk
