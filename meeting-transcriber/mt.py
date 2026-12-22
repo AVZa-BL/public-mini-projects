@@ -6110,16 +6110,25 @@ def tr_made_by(line, target):
     return (line.get("tr_by") or {}).get(target) or (NLLB if line.get("tr_offline") else "claude")
 
 
+def made_by_nllb(by):
+    """Whether `by`, the model a translation names (tr_made_by), is NLLB-200: the MT_NLLB_MODEL of this run, or any model
+    with "nllb" in its repo id or folder name. tr_by keeps the MT_NLLB_MODEL of the run that translated, so a translation
+    by another copy (JustFrederik/nllb-200-distilled-600M-ct2-int8, a local folder of NLLB-200) is NLLB-200's too in a
+    later business-use run with the default. A non-NLLB model named so would lose its translation there: it is made again,
+    or the line stays in the original."""
+    return bool(by) and (by == NLLB or "nllb" in by.lower())
+
+
 def without_nllb_translations(lines):
-    """Business use: the lines without the translations NLLB-200 made (tr_made_by), which a live run of personal use kept
-    in its checkpoint; a run that goes on from it neither shows them (@@LINE) nor keeps them (transcript.json). The other
-    translations stay. Personal use: the lines as they are."""
+    """Business use: the lines without the translations NLLB-200 made (made_by_nllb, whichever copy of NLLB-200), which a
+    live run of personal use kept in its checkpoint; a run that goes on from it neither shows them (@@LINE) nor keeps them
+    (transcript.json). The other translations stay. Personal use: the lines as they are."""
     if not business_use():
         return lines
     out = []
     for line in lines:
         tr = line.get("tr") or {}
-        nllb = {t for t in tr if tr_made_by(line, t) == NLLB}
+        nllb = {t for t in tr if made_by_nllb(tr_made_by(line, t))}
         if not nllb:
             out.append(line)
             continue
@@ -6136,7 +6145,9 @@ def without_nllb_translations(lines):
 def translated_live(lines, target, offline, source=None):
     """{line index: text} of the lines a live run translated into `target` with the model the final pass would use for
     them (tr_made_by) and whose text is still the one translated (`tr_of`): a line the final pass changed (echo trimmed,
-    decoded again) is translated anew."""
+    decoded again) is translated anew. The exact model, not its family: a line another copy of NLLB-200 made is made
+    again by this run's. In business use no line NLLB-200 made is reused, whichever copy made it: line_translator gives
+    no model (None) for a line that would go to NLLB, and "claude" or the 7B model's repo for the others."""
     return {i: l["tr"][target] for i, l in enumerate(lines)
             if "text" in l and target in (l.get("tr") or {}) and l.get("tr_of") == l["text"]
             and tr_made_by(l, target) == line_translator(l.get("lang"), target, offline, source)}
@@ -6577,7 +6588,7 @@ def write_outputs(doc, out_dir, stem, targets, transcript=True, protect=None, of
                     if i not in shown:               # the live ones of this text, not those of an older text; in
                         kept = (line.get("tr") or {}) if line.get("tr_of") == line["text"] else {}   # business use
                         shown[i] = {t: v for t, v in kept.items()                    # not what NLLB made before
-                                    if not (business_use() and tr_made_by(line, t) == NLLB)}
+                                    if not (business_use() and made_by_nllb(tr_made_by(line, t)))}
                     shown[i][lang] = text            # with the targets of this job before it
                     ev("LINE", json.dumps(dict(line, tr=shown[i], tr_of=line["text"]), ensure_ascii=False))
     return paths

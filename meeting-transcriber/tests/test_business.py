@@ -24,6 +24,16 @@ BUSINESS_HELP = ("business use (as MT_BUSINESS=1): NLLB-200, whose licence (CC-B
                  "downloaded, loaded or run; offline translation then needs --translator hy or gemma (Apple silicon), and "
                  "a line in a language that model lacks stays untranslated, with a note; Claude and the transcription are "
                  "unchanged")
+# Another copy of NLLB-200 (mt.py's example for MT_NLLB_MODEL): what tr_by holds after a run with it set to this one.
+OTHER_NLLB = "JustFrederik/nllb-200-distilled-600M-ct2-int8"
+# The NLLB-200 that made a translation in personal use: this run's MT_NLLB_MODEL, or another copy that a run before had set.
+NLLB_COPIES = pytest.mark.parametrize("by", ["this run's", "another copy"])
+
+
+def _copy(by):
+    return mt.NLLB if by == "this run's" else OTHER_NLLB
+
+
 # Every command that can translate or fetch a model, as argv without the options under test (files made by _files).
 COMMANDS = {
     "transcribe": ["transcribe", "{tmp}/a.wav"],
@@ -376,10 +386,41 @@ def test_without_nllb_translations_keeps_the_others_and_only_acts_in_business_us
     assert both["tr"] == {"German": "N", "French": "C"}, "the caller's lines are not changed"
 
 
-def test_a_personal_use_checkpoint_continued_in_business_use_brings_no_nllb_text(monkeypatch, tmp_path, nllb):
+@pytest.mark.parametrize("by, nllb_made_it", [
+    (mt.NLLB, True), (OTHER_NLLB, True), ("facebook/NLLB-200-3.3B", True),            # any case
+    ("~/models/nllb-200-distilled-600M-ct2-int8", True),                              # a local folder of it
+    ("claude", False), (mt.HY, False), (mt.GEMMA, False), ("hy", False), ("", False), (None, False)])
+def test_made_by_nllb_tells_nllb_200_by_its_name_not_by_this_runs_copy(by, nllb_made_it):
+    assert mt.made_by_nllb(by) is nllb_made_it
+
+
+def test_made_by_nllb_also_takes_this_runs_mt_nllb_model_without_nllb_in_its_name(monkeypatch):
+    """MT_NLLB_MODEL naming a folder without "nllb" in its path: it is still this run's NLLB-200, as before 1.17.1."""
+    monkeypatch.setattr(mt, "NLLB", "~/models/translator-ct2")
+    assert mt.made_by_nllb("~/models/translator-ct2") and not mt.made_by_nllb("~/models/other-ct2")
+
+
+def test_a_live_line_by_another_copy_of_nllb_is_made_again_and_never_reused_in_business_use(monkeypatch):
+    """translated_live reuses a line only when the final pass would use the same model: another copy of NLLB-200 is not
+    this run's, so its line is made again in personal use; in business use no NLLB-200 line is reused, whichever copy."""
+    copy = dict(_line(1, "yo", "bawo ni"), tr={"English": "how are you (600M)"}, tr_of="bawo ni",
+                tr_by={"English": OTHER_NLLB}, tr_offline=True)
+    same = dict(_line(2, "yo", "o dabo"), tr={"English": "goodbye (1.3B)"}, tr_of="o dabo", tr_by={"English": mt.NLLB},
+                tr_offline=True)
+    assert mt.translated_live([copy, same], "English", True) == {1: "goodbye (1.3B)"}, "personal use, NLLB translating"
+    _fake_hy(monkeypatch)
+    monkeypatch.setattr(mt, "BUSINESS", True)
+    ru = dict(_line(0, "ru", "как дела"), tr={"English": "how are you (600M)"}, tr_of="как дела",
+              tr_by={"English": OTHER_NLLB}, tr_offline=True)                      # a line Hy-MT3 would translate now
+    assert mt.translated_live([copy, same, ru], "English", True) == {}
+
+
+@NLLB_COPIES
+def test_a_personal_use_checkpoint_continued_in_business_use_brings_no_nllb_text(monkeypatch, tmp_path, nllb, by):
     """Codex's finding on 1.15.0: an unfinished recording goes on from its checkpoint, whose finished chunks a live run of
     personal use translated with NLLB-200. Continued in business use (no target needed), those translations are neither
-    sent to the window (@@LINE) nor kept in the lines; Claude's stay. In personal use they stay as before."""
+    sent to the window (@@LINE) nor kept in the lines; Claude's stay. In personal use they stay as before. 1.17.1: also
+    when that run's MT_NLLB_MODEL named another copy of NLLB-200 than this run's."""
     _three_chunks(monkeypatch, ["one", "two", "three"])
     mt.transcribe_lines(tmp_path / "x.wav", "en", checkpoint=tmp_path)        # writes the checkpoint of three chunks
     log = tmp_path / "partial.jsonl"
@@ -388,7 +429,7 @@ def test_a_personal_use_checkpoint_continued_in_business_use_brings_no_nllb_text
         for line in rec["lines"]:
             if "text" in line:
                 line.update(tr={"German": line["text"] + " (NLLB)", "French": line["text"] + " (Claude)"},
-                            tr_by={"German": mt.NLLB, "French": "claude"}, tr_of=line["text"])
+                            tr_by={"German": _copy(by), "French": "claude"}, tr_of=line["text"])
     log.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
     events = _Events()
     monkeypatch.setattr(mt, "ev", events)
@@ -406,13 +447,14 @@ def test_a_personal_use_checkpoint_continued_in_business_use_brings_no_nllb_text
     assert lines[0]["tr"] == {"German": "one (NLLB)", "French": "one (Claude)"}, "personal use: as before"
 
 
-def test_the_window_is_not_sent_what_nllb_made_before_in_business_use(monkeypatch, tmp_path, capsys, nllb):
+@NLLB_COPIES
+def test_the_window_is_not_sent_what_nllb_made_before_in_business_use(monkeypatch, tmp_path, capsys, nllb, by):
     """write_outputs shows each translation beside its line (@@LINE) with the live ones of earlier targets: in business
-    use without NLLB's, in personal use with them."""
+    use without NLLB's (whichever copy of NLLB-200 made them), in personal use with them."""
     _fake_hy(monkeypatch)
     # Recorded live in personal use with German by NLLB and French by Claude; now translated into English by Hy-MT3.
     ru = dict(_line(1, "ru", "как дела"), tr={"German": "wie geht's (NLLB)", "French": "ça va (Claude)"},
-              tr_of="как дела", tr_by={"German": mt.NLLB, "French": "claude"})
+              tr_of="как дела", tr_by={"German": _copy(by), "French": "claude"})
     events = _Events()
     monkeypatch.setattr(mt, "ev", events)
     monkeypatch.setattr(mt, "EVENTS", True)
