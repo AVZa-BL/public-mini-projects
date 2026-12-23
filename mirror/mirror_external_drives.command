@@ -255,6 +255,7 @@ trap 'exit 129' HUP
 trap 'exit 143' TERM
 
 echo "Drive Mirror started at $(date '+%Y-%m-%d %H:%M:%S')"
+[ "$DRYRUN" = "0" ] || echo "INFO: DRY RUN: no target is changed."
 echo "Log: $LOG_FILE"
 
 case "$STARTUP_DELAY_SEC" in
@@ -1244,6 +1245,7 @@ fi
 if [ "$VERSION_RECORDS" = "1" ] && [ "$DRYRUN" = "0" ] && [ -z "$APPEND_FROM" ]; then
   record_mirror_version
 fi
+[ "$DRYRUN" = "0" ] || echo "INFO: DRY RUN: no target is changed."
 if [ "$failed" -gt 0 ]; then
   echo "WARNING: $JOB_TITLE completed with warnings: $succeeded succeeded ($partial with skipped files), $failed failed."
 elif [ "$partial" -gt 0 ]; then
