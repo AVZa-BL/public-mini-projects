@@ -2370,7 +2370,9 @@ def test_an_extend_signal_before_the_recorder_has_its_handler_is_ignored(monkeyp
     monkeypatch.setattr(mt, "record", fake_record)
     monkeypatch.setattr(sys, "argv", ["mt.py", "record", "--no-transcribe"])
     mt.main()
-    assert seen == [signal.SIG_IGN]
+    # 1.18.0: SIGUSR1 outside a recording is "Go on anyway" for a paused job (on_go_on, a flag), still not fatal; a stray
+    # one (this early Extend) is forgotten when a wait begins (pause_for_recording clears it).
+    assert seen == [mt.on_go_on]
 
 
 def test_record_only_reports_the_folder_as_output(monkeypatch, tmp_path, capsys):

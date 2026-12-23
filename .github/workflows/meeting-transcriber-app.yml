@@ -10,6 +10,8 @@ on:
       - "meeting-transcriber/mt.py"
       - "meeting-transcriber/VERSION"
       - "meeting-transcriber/requirements.txt"
+      - "meeting-transcriber/tests/test_recording_load.py"
+      - "meeting-transcriber/tests/conftest.py"
       - ".github/workflows/meeting-transcriber-app.yml"
   pull_request:
     paths:
@@ -17,6 +19,8 @@ on:
       - "meeting-transcriber/mt.py"
       - "meeting-transcriber/VERSION"
       - "meeting-transcriber/requirements.txt"
+      - "meeting-transcriber/tests/test_recording_load.py"
+      - "meeting-transcriber/tests/conftest.py"
       - ".github/workflows/meeting-transcriber-app.yml"
   workflow_dispatch:
 
@@ -158,6 +162,16 @@ jobs:
           lipo -archs "$APP/Contents/MacOS/MeetingTranscriber"
           plutil -p "$APP/Contents/Info.plist" | grep -q NSAudioCaptureUsageDescription     # without it the audio tap is silent
           codesign --verify --deep --strict "$APP"
+
+      - name: Who holds the recording lock, with macOS's lsof and ps (mt.py's pause, 1.18.0)
+        # The Python tests run on Linux and Windows, but a job pauses for a recording on the Mac, where lsof and ps are BSD's:
+        # the tests that name the lock's holders and let a job go on run here too, a real `mt.py record` stand-in included.
+        # A venv of its own: the runner's Homebrew Python refuses pip installs (PEP 668).
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pytest-venv"
+          "$RUNNER_TEMP/pytest-venv/bin/python" -m pip install --quiet pytest
+          "$RUNNER_TEMP/pytest-venv/bin/python" -m pytest -v meeting-transcriber/tests/test_recording_load.py \
+            -k "holder or hold_live_lock or go_on or went_on or ps_elapsed or who_records"
           codesign -d -r- "$APP" 2>&1 | grep '^designated' | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the app

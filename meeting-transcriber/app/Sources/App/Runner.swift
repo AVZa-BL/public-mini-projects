@@ -392,6 +392,16 @@ final class Runner: ObservableObject {
         terminateLater(p)
     }
 
+    /// "Go on anyway" for the running job while it waits for a recording another process makes (RecordingPause; mt.py's
+    /// pause_for_recording): SIGUSR1 lets it go on beside that recording, and it waits again only for a recording another
+    /// process starts later. mt.py only sets a flag on it (on_go_on), read while the job is paused, so a job that has just
+    /// gone on by itself is not harmed; the window offers it only for that stage and never during its own recording.
+    func goOnBesideRecording() {
+        lock.lock(); let p = current; lock.unlock()
+        guard let p = p, p.isRunning else { return }
+        kill(p.processIdentifier, SIGUSR1)
+    }
+
     /// Everything: the recording, the running job and the queue (Quit).
     func cancel() {
         for id in queue.pending.map({ $0.id }) { works[id] = nil }

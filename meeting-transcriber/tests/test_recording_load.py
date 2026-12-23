@@ -5,6 +5,7 @@ processing job pauses while another process records (pause_for_recording; record
 live or not; a process never waits for itself). Fix 2: the audio an input lost is found from the blocks' ADC times,
 filled with silence and told (Capture, LostLog)."""
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -49,7 +50,9 @@ def test_a_process_never_waits_for_its_own_marker_but_for_another_holder_of_live
     finally:
         elsewhere.free()
     assert mt.pause_for_recording() is False and looks == [0.5, 0.5], "nobody records: nothing waits"
-    assert capsys.readouterr().err == "Paused while a recording is in progress\nThe recording has ended: going on\n"
+    assert capsys.readouterr().err == ("Paused while a recording is in progress\n"     # its holder is in this process: no name
+                                       f"To go on beside it now: kill -USR1 {os.getpid()} (Ctrl+C ends the job)\n"
+                                       "The recording has ended: going on\n")
     monkeypatch.setattr(mt, "EVENTS", True)                                   # the app: no stage sent before the pause
     elsewhere.take(shared=True)
     looks.clear()
@@ -425,6 +428,235 @@ def test_a_paused_job_lets_its_idle_translation_model_go_when_the_recording_wait
         wants.free()
         mt._SLOT.free()
     assert seen == [(False, True)], "let go while still paused"
+
+
+# ---------- 1.18.0: a way out of a pause that never ends ----------
+# A recording nobody stops (an `mt.py record` left running in Terminal, one that lost its window) held a paused job for
+# good, and restarting the app did not help. The pause names who records, and SIGUSR1 (the window's "Go on anyway")
+# lets the job go on beside it.
+REC = (4242, "mt.py record", None)
+lsof = pytest.mark.skipif(not (shutil.which("lsof") or os.path.isfile("/usr/sbin/lsof") or os.path.isfile("/usr/bin/lsof")),
+                          reason="lsof tells who has live.lock open")
+
+
+def test_ps_elapsed_time_and_the_mt_py_command_are_read_and_nothing_else_of_the_command_line_is_kept():
+    assert [mt._etime_seconds(t) for t in ("00:07", "03:12:45", "2-01:00:00", " 59:59 ")] == [7, 11565, 176400, 3599]
+    assert [mt._etime_seconds(t) for t in ("", "7", "1:2:3:4", "a:b", "x-01:00", "-1:00")] == [None] * 6
+    app = ("/opt/mt/venv/bin/python3 -I /Applications/Meeting Transcriber.app/Contents/Resources/mt.py record "
+           "--name weekly --no-transcribe")                                     # a space in the path, a meeting's name
+    assert mt._mt_command(app) == "record"
+    assert mt._mt_command("python3 mt.py --business follow mic.wav system.wav") == "follow"
+    assert mt._mt_command("python3 ./mt.py") == ""
+    assert mt._mt_command("/usr/bin/python3 -c import time") is None and mt._mt_command("vim mt.pyc") is None
+    app = "/Applications/Meeting Transcriber.app/Contents/MacOS/MeetingTranscriber"            # the Mac app, a holder too
+    assert mt.APP_HOLDER.search(app) and mt.APP_HOLDER.search(app + " -psn_0_42")
+    assert not mt.APP_HOLDER.search(app + "Helper") and not mt.APP_HOLDER.search("/usr/bin/MeetingTranscriber")
+
+
+def test_the_mac_app_is_named_as_a_holder_without_a_start_and_other_programs_are_left_out(monkeypatch):
+    """lsof and ps as stand-ins: the app holds live.lock while it records (RecordingMarker); its own start is not its
+    recording's, so none is said. An `mt.py transcribe` (a job's look at the lock) and an editor are not holders."""
+    rows = {11: "    01:00:00 /Applications/Meeting Transcriber.app/Contents/MacOS/MeetingTranscriber",
+            12: "       00:01 /opt/venv/bin/python3 /x/mt.py transcribe a.wav",
+            13: "       05:00 vim live.lock",
+            14: "       02:05 /opt/venv/bin/python3 /x/mt.py follow mic.wav system.wav",
+            os.getpid(): "       00:10 /opt/venv/bin/python3 /x/mt.py record"}   # itself (record's own final pass): never
+
+    def run(cmd, **kw):
+        out = "11\n12\n13\n14\n%d\n" % os.getpid() if "-t" in cmd else rows.get(int(cmd[-1]), "")
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+    monkeypatch.setattr(mt.subprocess, "run", run)
+    monkeypatch.setattr(mt.os.path, "isfile", lambda p: True)
+    monkeypatch.setattr(mt.sys, "platform", "darwin")
+    monkeypatch.setattr(mt.time, "time", lambda: 10_000.0)
+    assert mt.recording_holders() == [(11, "the Meeting Transcriber app", None), (14, "mt.py follow", 10_000.0 - 125)]
+    assert mt.holders_text([(11, "the Meeting Transcriber app", None)]) == "the Meeting Transcriber app (process 11)"
+
+
+def test_who_records_is_not_told_when_lsof_is_missing_fails_or_hangs(monkeypatch):
+    monkeypatch.setattr(mt.sys, "platform", "darwin")
+    monkeypatch.setattr(mt.shutil if hasattr(mt, "shutil") else __import__("shutil"), "which", lambda name: None)
+    monkeypatch.setattr(mt.os.path, "isfile", lambda p: False)
+    assert mt.recording_holders() is None, "no lsof"
+    monkeypatch.setattr(mt.os.path, "isfile", lambda p: True)
+    for trouble in (subprocess.TimeoutExpired("lsof", 5), OSError("not allowed")):
+        def run(cmd, trouble=trouble, **kw):
+            raise trouble
+        monkeypatch.setattr(mt.subprocess, "run", run)
+        assert mt.recording_holders() is None, repr(trouble)
+    monkeypatch.setattr(mt.sys, "platform", "win32")
+    assert mt.recording_holders() is None, "Windows: no flock, no pause"
+
+
+def test_the_holder_is_named_by_command_process_and_start_and_never_with_the_word_live():
+    """The app reads a stage that begins "Paused" and holds "live" as a wait for the live translation (pausedForLive)."""
+    now = time.mktime((2026, 12, 22, 15, 30, 0, 0, 0, -1))
+    assert mt.holders_text([(4242, "mt.py record", now - 3600)], now) == "mt.py record (process 4242, since 14:30)"
+    yesterday = time.mktime((2026, 12, 21, 9, 5, 0, 0, 0, -1))
+    two = mt.holders_text([(1, "mt.py record", yesterday), (2, "mt.py follow", None)], now)
+    assert two == "mt.py record (process 1, since 21 Dec 09:05); mt.py follow (process 2)"
+    assert "live" not in two.lower() and mt.holders_text([]) == ""
+
+
+@flock
+@lsof
+def test_the_processes_that_hold_live_lock_are_found_and_only_mt_py_record_or_follow_counts(tmp_path, monkeypatch):
+    """Real processes, lsof and ps: a stand-in `mt.py record` (a script named mt.py that takes live.lock shared, as a
+    recording does), and an `mt.py transcribe` and another program that have the file open too (a job's probe does, for
+    an instant). Only the recording is named, with nothing of its command line but "mt.py record" (its meeting's name
+    stays out), and with its start; this process itself is never listed. A narrow COLUMNS (a CI runner's) must not cut
+    the command line before "mt.py record": ps is asked for all of it (-ww)."""
+    monkeypatch.setenv("COLUMNS", "40")
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    holder = ("import fcntl, os, sys, time\n"
+              "fd = os.open(sys.argv[-1], os.O_RDWR | os.O_CREAT, 0o600)\n"
+              "fcntl.flock(fd, fcntl.LOCK_SH)\n"
+              "print('ready', flush=True)\n"
+              "time.sleep(60)\n")
+    (folder / "mt.py").write_text(holder, encoding="utf-8")
+    lock = str(mt.lock_dir() / "live.lock")
+    mine = mt.FileLock("live.lock")                                           # this process has it open too
+    mine.take(shared=True)
+    began = time.time()
+    procs = [subprocess.Popen([sys.executable, str(folder / "mt.py"), "record", "--name", "board pay review", lock],
+                              stdout=subprocess.PIPE, text=True),
+             subprocess.Popen([sys.executable, str(folder / "mt.py"), "transcribe", lock], stdout=subprocess.PIPE, text=True),
+             subprocess.Popen([sys.executable, "-c", holder, lock], stdout=subprocess.PIPE, text=True)]
+    try:
+        assert [p.stdout.readline() for p in procs] == ["ready\n"] * 3
+        holders = mt.recording_holders()
+        assert [(pid, what) for pid, what, _ in holders] == [(procs[0].pid, "mt.py record")], holders
+        assert abs(holders[0][2] - began) < 5, "its start, from ps's elapsed time"
+        text = mt.holders_text(holders)
+        assert text.startswith(f"mt.py record (process {procs[0].pid}, since ") and "board" not in text
+    finally:
+        for p in procs:
+            p.kill()
+            p.wait(timeout=10)
+        mine.free()
+    assert mt.recording_holders() == [], "nobody holds it any more"
+
+
+@flock
+@posix_signals
+def test_go_on_anyway_ends_the_pause_and_the_job_goes_on_beside_that_recording_only(monkeypatch, capsys):
+    """SIGUSR1 (on_go_on: the window's "Go on anyway") ends the wait at its next look; the stage named who records. The
+    same job does not wait again for that process, but does for a recording another process starts later."""
+    monkeypatch.setattr(mt, "EVENTS", True)
+    monkeypatch.setattr(mt, "HOLDERS_EVERY_S", 0)
+    holders = [[REC]]
+    monkeypatch.setattr(mt, "recording_holders", lambda: holders[0])
+    previous = signal.signal(signal.SIGUSR1, mt.on_go_on)                    # as main() installs it
+    elsewhere = mt.FileLock("live.lock")
+    elsewhere.take(shared=True)
+    looks = []
+
+    def look(seconds):
+        looks.append(seconds)
+        if len(looks) == 2:
+            os.kill(os.getpid(), signal.SIGUSR1)                              # pressed during the second look
+    monkeypatch.setattr(mt, "_pause", look)
+    try:
+        mt.ev("STAGE", "Transcribing the recording")
+        assert mt.pause_for_recording() is True and looks == [0.5, 0.5], "it went on at the look after the press"
+        assert mt._WENT_ON == [{4242}]
+        looks.clear()
+        assert mt.pause_for_recording() is False and looks == [], "not again for the same recording"
+        holders[0] = [REC, (5151, "mt.py record", None)]                     # another process starts recording
+        monkeypatch.setattr(mt, "_pause", lambda seconds: looks.append(seconds) or elsewhere.free())
+        assert mt.pause_for_recording() is True and looks == [0.5], "a new recording holds it until it ends"
+    finally:
+        elsewhere.free()
+        signal.signal(signal.SIGUSR1, previous)
+    stages = [o for o in capsys.readouterr().out.splitlines() if o.startswith("@@STAGE")]
+    assert stages == ["@@STAGE\tTranscribing the recording",
+                      "@@STAGE\tPaused while a recording is in progress: mt.py record (process 4242)",
+                      "@@STAGE\tTranscribing the recording",
+                      "@@STAGE\tPaused while a recording is in progress: mt.py record (process 4242); "
+                      "mt.py record (process 5151)",
+                      "@@STAGE\tTranscribing the recording"], stages
+
+
+@flock
+def test_after_the_recording_it_went_on_beside_has_ended_a_new_one_is_looked_at_at_once(monkeypatch):
+    """Who records is looked at again at most every HOLDERS_EVERY_S while the job goes on beside a recording; once no
+    recording is seen, the next one is looked at afresh, so a new process's recording holds the job at once."""
+    monkeypatch.setattr(mt, "HOLDERS_EVERY_S", 3600)
+    holders = [[REC]]
+    monkeypatch.setattr(mt, "recording_holders", lambda: holders[0])
+    elsewhere = mt.FileLock("live.lock")
+    elsewhere.take(shared=True)
+    monkeypatch.setattr(mt, "_pause", lambda seconds: mt.on_go_on())
+    try:
+        assert mt.pause_for_recording() is True and mt._WENT_ON == [{4242}]
+        assert mt.pause_for_recording() is False, "beside 4242"
+        elsewhere.free()                                                      # 4242's recording ends
+        assert mt.pause_for_recording() is False and mt._HOLDERS_SEEN == []
+        holders[0] = [(5151, "mt.py record", None)]                          # and another process starts one
+        elsewhere.take(shared=True)
+        looks = []
+        monkeypatch.setattr(mt, "_pause", lambda seconds: looks.append(seconds) or elsewhere.free())
+        assert mt.pause_for_recording() is True and looks == [0.5], "held at once, not after HOLDERS_EVERY_S"
+    finally:
+        elsewhere.free()
+
+
+@flock
+def test_go_on_when_no_recording_could_be_named_goes_on_beside_any_for_the_rest_of_the_job(monkeypatch, capsys):
+    """Without a name (no lsof, or it failed) the pause is said as before 1.18.0; going on then holds for any recording."""
+    monkeypatch.setattr(mt, "recording_holders", lambda: None)
+    elsewhere = mt.FileLock("live.lock")
+    elsewhere.take(shared=True)
+    monkeypatch.setattr(mt, "_pause", lambda seconds: mt.on_go_on())
+    try:
+        assert mt.pause_for_recording() is True and mt._WENT_ON == [None]
+        assert mt.pause_for_recording() is False
+    finally:
+        elsewhere.free()
+    assert capsys.readouterr().err == ("Paused while a recording is in progress\n"
+                                       f"To go on beside it now: kill -USR1 {os.getpid()} (Ctrl+C ends the job)\n"
+                                       "Going on beside the recording, as asked\n")
+
+
+@flock
+def test_a_go_on_asked_before_a_wait_does_not_end_it(monkeypatch):
+    """A SIGUSR1 that came before the wait (an early Extend, a press as the last wait ended) is forgotten as a wait
+    begins: the window offers "Go on anyway" only once it has the stage."""
+    mt.on_go_on()
+    monkeypatch.setattr(mt, "recording_holders", lambda: [REC])
+    elsewhere = mt.FileLock("live.lock")
+    elsewhere.take(shared=True)
+    looks = []
+    monkeypatch.setattr(mt, "_pause", lambda seconds: looks.append(seconds) or (elsewhere.free() if len(looks) == 3 else None))
+    try:
+        assert mt.pause_for_recording() is True and looks == [0.5] * 3 and mt._WENT_ON == []
+    finally:
+        elsewhere.free()
+
+
+@flock
+def test_the_pause_names_who_records_again_when_that_changes_and_keeps_the_first_start(monkeypatch, capsys):
+    """Looked at again every HOLDERS_EVERY_S: a new holder is said again; the same one is not, though ps's elapsed time
+    (whole seconds) can move its start across a minute."""
+    monkeypatch.setattr(mt, "HOLDERS_EVERY_S", 0)
+    day = time.localtime()
+    t0 = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 10, 1, 59, 0, 0, -1))   # today: no day in the text
+    looks_of = [[(4242, "mt.py record", t0)], [(4242, "mt.py record", t0 + 1.5)], [(5151, "mt.py follow", None)]]
+    calls = []
+    monkeypatch.setattr(mt, "recording_holders", lambda: calls.append(1) or looks_of[min(len(calls), 3) - 1])
+    elsewhere = mt.FileLock("live.lock")
+    elsewhere.take(shared=True)
+    looks = []
+    monkeypatch.setattr(mt, "_pause", lambda seconds: looks.append(seconds) or (elsewhere.free() if len(looks) == 3 else None))
+    try:
+        assert mt.pause_for_recording() is True
+    finally:
+        elsewhere.free()
+    assert capsys.readouterr().err == ("Paused while a recording is in progress: mt.py record (process 4242, since 10:01)\n"
+                                       f"To go on beside it now: kill -USR1 {os.getpid()} (Ctrl+C ends the job)\n"
+                                       "Paused while a recording is in progress: mt.py follow (process 5151)\n"
+                                       "The recording has ended: going on\n")
 
 
 # ---------- fix 2: the audio an input lost is filled with silence and told ----------

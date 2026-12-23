@@ -1516,5 +1516,31 @@ do {
     expect(refused.outcome == .failed(2) && refused.log.last == refusal, "business: mt.py's refusal is the failed job's last log line, shown in its alert")
 }
 
+// MARK: a pause for another process's recording (1.18.0: who records, and "Go on anyway")
+do {
+    let plain = "Paused while a recording is in progress"
+    let named = plain + ": mt.py record (process 4242, since 10:02)"
+    expect(RecordingPause.text == plain, "recording pause: mt.py's PAUSED_TEXT, word for word")
+    expect(RecordingPause.matches(plain) && RecordingPause.matches(named), "recording pause: with and without names")
+    expect(!RecordingPause.matches("Paused while a recording is in progressing") && !RecordingPause.matches("Transcribing the recording")
+           && !RecordingPause.matches(""), "recording pause: nothing else")
+    expect(RecordingPause.holders(named) == "mt.py record (process 4242, since 10:02)" && RecordingPause.holders(plain) == nil
+           && RecordingPause.holders(plain + ": ") == nil, "recording pause: the names, or nil when mt.py named nobody")
+    expect(RecordingPause.holders(plain + ": the Meeting Transcriber app (process 11); mt.py follow (process 12)")
+           == "the Meeting Transcriber app (process 11); mt.py follow (process 12)", "recording pause: several holders")
+    // Beside the app's own recording the names are left out; a job paused for another process's recording shows them.
+    expect(RecordingPause.shown(named, ownRecording: true) == plain && RecordingPause.shown(named, ownRecording: false) == named
+           && RecordingPause.shown("Translating", ownRecording: true) == "Translating", "recording pause: names hidden beside its own recording")
+    expect(RecordingPause.goOnMessage(named).hasPrefix("The recording is made by mt.py record (process 4242, since 10:02). ")
+           && RecordingPause.goOnMessage(plain).hasPrefix("Which process records could not be told. "),
+           "recording pause: Go on anyway says who records, or that it cannot tell")
+    expect(RecordingPause.goOnMessage(named).contains("loses audio") && RecordingPause.goOnMessage(named).contains("waits again"),
+           "recording pause: Go on anyway says the risk and that a new recording holds the job again")
+    // Never taken for the live translation's wait (ContentView.pausedForLive reads "paused" and "live"): mt.py never puts
+    // "live" in the names; the app also leaves this pause out by name.
+    expect(!named.lowercased().contains("live") && !RecordingPause.goOnMessage(named).lowercased().contains("live translation"),
+           "recording pause: never read as the live translation's wait")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
