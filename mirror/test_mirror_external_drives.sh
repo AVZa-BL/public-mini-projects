@@ -66,7 +66,13 @@ grep -Fq -- '--exclude=._*' "$CASE/rsync-calls" || {
 if grep -Fq -- '--extended-attributes' "$CASE/rsync-calls"; then
   echo "FAIL: default exFAT run requested extended attributes"; exit 1
 fi
-pass=$((pass + 1)); echo "ok $pass - exFAT metadata is omitted by default"
+[ "$(grep -c '^INFO: DRY RUN: no target is changed' "$CASE/output.log")" -eq 2 ] || {
+  echo "FAIL: dry-run log did not say DRY RUN twice"; exit 1;
+}
+awk '/^INFO: DRY RUN/{d=NR} /^SUCCESS/{s=NR} END{exit !(d && s==d+1)}' "$CASE/output.log" || {
+  echo "FAIL: DRY RUN line is not directly before the result line"; exit 1;
+}
+pass=$((pass + 1)); echo "ok $pass - exFAT metadata is omitted by default, and a dry run is labelled"
 
 new_case exfat_metadata_opt_in
 mkdir -p "$VOLUMES/target1/34"
