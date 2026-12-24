@@ -28,6 +28,10 @@ public struct TranscriptLine: Sendable, Equatable {
     public var logprob: Double?
     public var temperature: Double?
     public var compression: Double?
+    /// The signs that Whisper may have made the line up, strongest first (`Doubt.mark`); empty: none.
+    public var doubt: [String] = []
+    /// The signs weigh `Doubt.strength` or more: the line is greyed and marked `[doubtful: signs]` in the files.
+    public var doubtful = false
 
     public init(t: Double?, end: Double? = nil, lang: String?, conf: Double, text: String, guess: Bool = false,
                 speaker: String? = nil, madeUp: String? = nil, logprob: Double? = nil, temperature: Double? = nil,
@@ -61,12 +65,13 @@ public struct TranscriptLine: Sendable, Equatable {
 
 extension TranscriptLine: Codable {
     enum CodingKeys: String, CodingKey {
-        case t, end, lang, conf, text, note, guess, speaker
+        case t, end, lang, conf, text, note, guess, speaker, doubt, doubtful
         case madeUp = "made_up"
     }
 
-    /// The keys mt.py writes: a note is {t, note}; speech is {t, end, lang, conf, text}, with guess only when true and
-    /// speaker and made_up only when set. `t` is written as null when there is none.
+    /// The keys mt.py writes: a note is {t, note}; speech is {t, end, lang, conf, text}, with guess only when true,
+    /// speaker and made_up only when set, doubt only when there are signs and doubtful only when true. `t` is written
+    /// as null when there is none.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         if let t { try c.encode(t, forKey: .t) } else { try c.encodeNil(forKey: .t) }
@@ -81,6 +86,8 @@ extension TranscriptLine: Codable {
         if guess { try c.encode(true, forKey: .guess) }
         try c.encodeIfPresent(speaker, forKey: .speaker)
         try c.encodeIfPresent(madeUp, forKey: .madeUp)
+        if !doubt.isEmpty { try c.encode(doubt, forKey: .doubt) }
+        if doubtful { try c.encode(true, forKey: .doubtful) }
     }
 
     public init(from decoder: Decoder) throws {
@@ -98,6 +105,8 @@ extension TranscriptLine: Codable {
         guess = try c.decodeIfPresent(Bool.self, forKey: .guess) ?? false
         speaker = try c.decodeIfPresent(String.self, forKey: .speaker)
         madeUp = try c.decodeIfPresent(String.self, forKey: .madeUp)
+        doubt = try c.decodeIfPresent([String].self, forKey: .doubt) ?? []
+        doubtful = try c.decodeIfPresent(Bool.self, forKey: .doubtful) ?? false
         logprob = nil
         temperature = nil
         compression = nil
@@ -133,7 +142,8 @@ public enum PauseReason: String, Sendable, Codable {
 }
 
 public enum Transcript {
-    /// mt.py:5614: put in front of a text that starts with "<" when the line has no speaker.
+    /// mt.py ZWSP: put in front of a text that starts with "<" when the line has no speaker, and of a text that
+    /// starts like the mark (`Doubt.mark`).
     public static let zwsp = "\u{200B}"
     /// mt.py:54 LOW_CONF: below it the tag is written as a guess, `[xx?]`.
     public static let lowConf = 0.5
@@ -147,8 +157,9 @@ public enum Transcript {
             + PyText.pad2(PyText.mod(t, 60))
     }
 
-    /// fmt (mt.py:5619-5635) without speaker renames: one line of a transcript file. `text`, when not nil or empty,
-    /// is written in place of the line's own (a translation).
+    /// fmt (mt.py) without speaker renames: one line of a transcript file. `text`, when not nil or empty, is written
+    /// in place of the line's own (a translation). A doubtful line has the mark after the speaker: `[doubtful: s1, s2] `,
+    /// or `[doubtful] ` without signs.
     public static func format(_ line: TranscriptLine, text: String? = nil) -> String {
         if let note = line.note {
             return "# " + (line.t.map { "[\(hms($0))] " } ?? "") + note
@@ -159,8 +170,10 @@ public enum Transcript {
         let tag = (line.lang ?? "") + (line.conf < lowConf || line.guess ? "?" : "")
         let speaker = line.speaker ?? ""
         let who = speaker.isEmpty ? "" : "<\(speaker)> "
-        let written = who.isEmpty && body.unicodeScalars.first == "<" ? zwsp + body : body
-        return "[\(hms(t))] [\(tag)] \(who)\(written)"
+        let mark = line.doubtful ? Doubt.mark + (line.doubt.isEmpty ? "" : ": " + line.doubt.joined(separator: ", ")) + "] " : ""
+        let startsLikeMark = body.unicodeScalars.starts(with: Doubt.mark.unicodeScalars)
+        let written = (who.isEmpty && body.unicodeScalars.first == "<") || startsLikeMark ? zwsp + body : body
+        return "[\(hms(t))] [\(tag)] \(who)\(mark)\(written)"
     }
 
     /// render (mt.py:5663-5665): every line and LF; `texts` (translations) as zip() pairs them, so the shorter list
@@ -176,8 +189,8 @@ public enum Transcript {
         return out.joined(separator: "\n") + "\n"
     }
 
-    /// parse_transcript (mt.py:5638-5660): our own lines and notes; any other non-empty line is kept as plain text.
-    /// `[xx?]` reads back as conf 0.0, `[xx]` as 1.0.
+    /// parse_transcript (mt.py): our own lines and notes; any other non-empty line is kept as plain text. `[xx?]`
+    /// reads back as conf 0.0, `[xx]` as 1.0; the mark of a doubtful line as `doubtful` and its signs as `doubt`.
     public static func parse(_ text: String) -> [TranscriptLine] {
         var lines: [TranscriptLine] = []
         for rawLine in PyText.splitLines(text) {
@@ -193,6 +206,10 @@ public enum Transcript {
                 var line = TranscriptLine(t: Double(m.t), lang: PyText.string(m.lang), conf: m.guess ? 0.0 : 1.0,
                                           text: PyText.string(body))
                 if let speaker = m.speaker { line.speaker = PyText.string(speaker) }
+                if let doubt = m.doubt {
+                    line.doubt = doubt
+                    line.doubtful = true
+                }
                 lines.append(line)
             } else {
                 lines.append(TranscriptLine(t: nil, lang: nil, conf: 1.0, text: PyText.string(raw)))
@@ -266,6 +283,14 @@ public enum Transcript {
         let paused = PyText.roundToInt(pausedS)
         let length = paused >= 60 ? "\(PyText.floorDiv(paused, 60)) min \(PyText.mod(paused, 60)) s" : "\(paused) s"
         return "[\(hms(recordedS))] Paused here for \(length)" + (reason.map { " (\($0.rawValue))" } ?? "")
+    }
+
+    /// doubt_note (mt.py): how many lines `Doubt.mark` marked doubtful; `track` is mt.py's position[0], nil on the phone
+    /// (one track).
+    public static func doubtNote(count: Int, track: Int? = nil) -> String {
+        let them = count == 1 ? "it" : "them"
+        return "\(count) line\(count != 1 ? "s" : "")" + (track.map { " on track \($0)" } ?? "")
+            + " marked doubtful: Whisper may have made \(them) up (the mark names the signs); kept, check \(them) against the audio"
     }
 
     /// made_up_note (mt.py:4001-4003); `track` is mt.py's position[0], nil on the phone (one track).
@@ -357,10 +382,13 @@ public enum Transcript {
         var lang: ArraySlice<Unicode.Scalar>
         var guess: Bool
         var speaker: ArraySlice<Unicode.Scalar>?
+        /// The signs of the mark, empty for `[doubtful] `; nil without a mark.
+        var doubt: [String]?
         var body: ArraySlice<Unicode.Scalar>
     }
 
-    /// LINE `^\[(\d+):(\d\d):(\d\d)\] \[([^\]?\s]+)(\?)?\] (?:<([^<>]+)> )?(.*)$` (mt.py:5615) on a stripped line.
+    /// LINE (mt.py) on a stripped line:
+    /// `^\[(\d+):(\d\d):(\d\d)\] \[([^\]?\s]+)(\?)?\] (?:<([^<>]+)> )?(\[doubtful(?:: ([a-z][a-z-]*(?:, [a-z][a-z-]*)*))?\] )?(.*)$`
     static func matchSpeech(_ s: ArraySlice<Unicode.Scalar>) -> SpeechMatch? {
         guard let (t, after) = matchTime(s, s.startIndex) else { return nil }
         var i = after
@@ -390,7 +418,30 @@ public enum Transcript {
                 i = j + 2
             }
         }
-        return SpeechMatch(t: t, lang: lang, guess: guess, speaker: speaker, body: s[i...])
+        let mark = matchMark(s, i)
+        return SpeechMatch(t: t, lang: lang, guess: guess, speaker: speaker, doubt: mark?.signs, body: s[(mark?.after ?? i)...])
+    }
+
+    /// `\[doubtful(?:: ([a-z][a-z-]*(?:, [a-z][a-z-]*)*))?\] ` at `i`: the signs and where the text begins. A sign is an
+    /// ASCII small letter, then small letters and "-"; anything else is no mark, and stays in the text.
+    static func matchMark(_ s: ArraySlice<Unicode.Scalar>, _ i: Int) -> (signs: [String], after: Int)? {
+        let head = Array(Doubt.mark.unicodeScalars)
+        guard s.endIndex - i >= head.count, s[i..<i + head.count].elementsEqual(head) else { return nil }
+        func small(_ c: Unicode.Scalar) -> Bool { c.value >= 0x61 && c.value <= 0x7A }
+        var k = i + head.count
+        var signs: [String] = []
+        if k + 1 < s.endIndex, s[k] == ":", s[k + 1] == " " {
+            k += 2
+            while true {
+                let start = k
+                guard k < s.endIndex, small(s[k]) else { return nil }
+                while k < s.endIndex, small(s[k]) || s[k] == "-" { k += 1 }
+                signs.append(PyText.string(s[start..<k]))
+                if k + 1 < s.endIndex, s[k] == ",", s[k + 1] == " " { k += 2 } else { break }
+            }
+        }
+        guard k + 1 < s.endIndex, s[k] == "]", s[k + 1] == " " else { return nil }
+        return (signs, k + 2)
     }
 
     /// header_notes' `\[(\d+):(\d\d):(\d\d)\]\s+(.+)$` (re.match on the stripped note).

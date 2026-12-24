@@ -209,6 +209,21 @@ class PipelineTest {
     }
 
     @Test
+    fun aLineSaidAgainAndAgainIsMarkedDoubtfulAndKeptWithANote() {
+        // The same words 10 s apart, 3 times in a minute: a copy and repeated (mark_doubt). Kept, greyed and marked.
+        val same = "We meet on Monday then."
+        val engine = FakeEngine(texts = mapOf("en" to same, "de" to same, "ru" to same))
+        val lines = pipeline(engine).run(MemoryAudio(clip))
+        val spoken = lines.filter { it.isSpeech }
+        assertEquals(listOf(listOf("repeated"), listOf("copy", "repeated"), listOf("copy", "repeated")), spoken.map { it.doubt })
+        assertEquals(listOf(false, true, true), spoken.map { it.doubtful })
+        val note = lines.last()
+        assertEquals(Transcript.doubtNote(2), note.note)
+        assertEquals(30.0, note.t)
+        assertTrue(Transcript.render(lines).contains("[00:00:10] [de] [doubtful: copy, repeated] $same\n"))
+    }
+
+    @Test
     fun silenceGivesTheNoSpeechNote() {
         val lines = pipeline(FakeEngine()).run(MemoryAudio(Speech.audio(null to 20.0)))
         assertEquals(listOf("No speech was found in audio.wav"), lines.map { it.note })

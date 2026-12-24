@@ -133,6 +133,8 @@ func pyDict(_ line: TranscriptLine) -> JSONValue {
     if let x = line.logprob { d["_lp"] = .number(x) }
     if let x = line.temperature { d["_temp"] = .number(x) }
     if let x = line.compression { d["_cr"] = .number(x) }
+    if !line.doubt.isEmpty { d["doubt"] = .array(line.doubt.map(JSONValue.string)) }
+    if line.doubtful { d["doubtful"] = .bool(true) }
     return .object(d)
 }
 
@@ -145,6 +147,8 @@ func line(from v: JSONValue) -> TranscriptLine {
     l.logprob = v["_lp"].double
     l.temperature = v["_temp"].double
     l.compression = v["_cr"].double
+    l.doubt = v["doubt"].strings
+    l.doubtful = v["doubtful"].bool ?? false
     return l
 }
 

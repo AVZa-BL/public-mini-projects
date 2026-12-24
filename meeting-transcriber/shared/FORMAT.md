@@ -23,6 +23,12 @@ The text of a transcript is what `fmt` and `render` write and what `parse_transc
 - With a known speaker (not written by the phones in version 1): `[hh:mm:ss] [xx] <Speaker 1> text`.
 - A text that itself starts with `<` (Whisper's own `<laughs>`) gets U+200B, a zero-width space, in front of it when
   the line has no speaker. A reader removes it again, so it is never read as a speaker name.
+- Since 1.20.0 a doubtful line (`"doubtful": true` in `transcript.json`: Whisper may have made it up; `mark_doubt`) has
+  a mark after the speaker and before the text: `[hh:mm:ss] [xx] <Them> [doubtful: copy, repeated] text`, or
+  `[doubtful] ` when it has no signs. A sign is ASCII small letters and `-`; the signs are joined by `, `. A mark written
+  any other way (`[doubtful:loop]`, `[Doubtful: loop]`) is part of the text. A text that itself starts with
+  `[doubtful` gets U+200B in front of it, as a text starting with `<` does, so it is never read as the mark.
+  Translation files have the same mark on the same lines. The translator is sent the text alone, never the mark.
 
 **Note line:** `# text`, or `# [hh:mm:ss] text` for a timed note.
 - In `transcript.json` an untimed note has `"t": null`. A note with `"t": 0` is timed and is written
@@ -53,6 +59,7 @@ Where mt.py writes the same note, the wording is mt.py's.
 |---|---|
 | A pause or an interruption | `# [hh:mm:ss] Paused here for 2 min 5 s` (`pause_note`: seconds below a minute as `59 s`), then ` (phone call)` or ` (another app took the microphone)` when that was the cause |
 | Made-up lines left out | `made_up_note`: `# 3 lines that Whisper makes up on noise (subtitle credits, outros said again and again) were left out` |
+| Lines marked doubtful (1.20.0), after the made-up note | `doubt_note`: `# [hh:mm:ss] 2 lines marked doubtful: Whisper may have made them up (the mark names the signs); kept, check them against the audio` |
 | A chunk with no text | `speech not recognised for 6 s` |
 | A chunk whose decoding failed | `chunk failed (<error type>: <message>)` |
 | The app was closed during a recording | `# [hh:mm:ss] The recording stopped here: the app was closed` |
@@ -65,6 +72,23 @@ Where mt.py writes the same note, the wording is mt.py's.
 
 The made-up line filter is mt.py's `screen_made_up`, run with `context = "recording"` (the phone's audio is its own
 recording). Its patterns and constants are in [`made_up.json`](made_up.json).
+
+**Signs of doubt (1.20.0).** A line the filter keeps can still be one Whisper made up. `mark_doubt` gives each kept
+line its signs and their weights (`doubt_signs` in the constants of `core_vectors.json`); signs weighing 3 or more
+(`doubt_strength`) make the line doubtful. A doubtful line is never left out: it is greyed in the apps and marked in
+every text file. The phones work out the signs found in the text and the times, after the made-up lines are left out:
+
+| Sign | Weight | When |
+|---|---|---|
+| `loop` | 2 | one word 4 times, or a phrase of 2 to 4 words 3 times, back to back (words compared as `_cut_loops` compares them), or a loop `_cut_loops` cut |
+| `fast` / `quick` | 2 / 1 | over 30 / over 20 letters a second, for a line of 0.3 s or more (`_letters`: Han, kana and Hangul count 2.5) |
+| `copy` / `copy-short` | 2 / 1 | the same words (`outro_key`, 2 words or more) as the line before it, at most 10 s later; `-short`: fewer than 3 different words |
+| `repeated` / `repeated-short` | 2 / 1 | the same words (3 or more) 3 times within 600 s: every copy in the run; `-short`: fewer than 3 different words |
+
+mt.py also has `no-speech` (3), `quiet`, `no-speech-audible`, `lang-island` and `past-audio` (1 each), from what the
+speech detector heard and from the other decodes; a phone keeps such a sign on a line it loaded and never adds one.
+The signs are listed strongest first, then in `doubt_signs` order. The vectors are `doubt`, `doubt_note` and the
+`looped` and `letters` lists of `made_up`.
 
 ## 2. A meeting on the phone
 
@@ -105,6 +129,8 @@ Each meeting is a folder shaped like an mt.py data folder, so `mt.py list` and t
 
 - `t` and `end` are seconds from the start of `audio.wav`, as numbers.
 - `conf` is the probability of the line's language, rounded to 2 decimals; `guess` is there only when true.
+- `doubt` (1.20.0) is the line's signs of doubt, strongest first, there only when it has one; `doubtful` is there only
+  when true (the signs weigh 3 or more). Both are on speech lines only.
 - mt.py's own `transcript.json` (1.19.0) can give a line `"island": {"lang", "conf", "text"}`: the line's first decode,
   in a language heard nowhere else on its track, before it was decoded again in the track's main language. No file but
   `transcript.json` shows it; the phones neither write nor need it, and a reader ignores keys it does not know.

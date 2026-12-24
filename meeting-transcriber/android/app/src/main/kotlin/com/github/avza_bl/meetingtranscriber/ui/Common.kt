@@ -32,9 +32,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.github.avza_bl.meetingtranscriber.core.Language
+import com.github.avza_bl.meetingtranscriber.core.Transcript
+import com.github.avza_bl.meetingtranscriber.core.TranscriptLine
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -53,6 +56,24 @@ fun AppTheme(content: @Composable () -> Unit) {
 }
 
 /** A section heading. */
+/**
+ * One line of a transcript as its file has it. A doubtful line (Doubt.mark: Whisper may have made it up) is greyed;
+ * its text carries the mark, `[doubtful: signs]`, which names why, for a screen reader too. [text]: the line as written
+ * (a translation file's line); the line's own text is read back from it.
+ */
+@Composable
+fun TranscriptText(line: TranscriptLine?, text: String = line?.let(Transcript::format) ?: "") {
+    val doubtful = (line ?: Transcript.parse(text).singleOrNull())?.doubtful == true
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = if (doubtful) MaterialTheme.colorScheme.onSurface.copy(alpha = DOUBTFUL_ALPHA) else Color.Unspecified,
+    )
+}
+
+/** How much of the text colour a doubtful line keeps: grey, still readable. */
+const val DOUBTFUL_ALPHA = 0.5f
+
 @Composable
 fun Heading(text: String) {
     Text(text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))

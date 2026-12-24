@@ -1415,7 +1415,7 @@ struct ContentView: View {
             if let note = line.note { return "# [\(Format.duration(Int(line.t)))] \(note)" }
             let who = line.speaker.map { "<\($0)> " } ?? ""
             // The shown translations beside the text, tab-separated, so the columns paste into a spreadsheet as they are shown.
-            return TranslationColumns.copyLine("[\(Format.duration(Int(line.t)))] \(line.tag) \(who)\(line.text)",
+            return TranslationColumns.copyLine("[\(Format.duration(Int(line.t)))] \(line.tag) \(who)\(line.doubtMark)\(line.text)",
                                                translations: shown, of: line.tr)
         }.joined(separator: "\n")
         NSPasteboard.general.clearContents()

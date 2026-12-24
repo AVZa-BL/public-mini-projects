@@ -164,7 +164,7 @@ fun MeetingScreen(folder: File, onBack: () -> Unit, onRenamed: (File) -> Unit) {
                 item { Info(phone) }
                 val text = tab?.let { d.translations[it] }
                 if (text != null) {
-                    items(text.lines().filter { it.isNotBlank() }) { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    items(text.lines().filter { it.isNotBlank() }) { TranscriptText(null, it) }
                 } else if (document != null) {
                     val notes = document.lines.filter { it.isNote }
                     if (notes.isNotEmpty()) item {
@@ -172,7 +172,7 @@ fun MeetingScreen(folder: File, onBack: () -> Unit, onRenamed: (File) -> Unit) {
                             Column(Modifier.padding(12.dp)) { for (n in notes) Text(Transcript.format(n), style = MaterialTheme.typography.bodySmall) }
                         }
                     }
-                    items(document.lines.filter { !it.isNote }) { Text(Transcript.format(it), style = MaterialTheme.typography.bodyMedium) }
+                    items(document.lines.filter { !it.isNote }) { TranscriptText(it) }
                 } else {
                     item { Text("No transcript yet.", modifier = Modifier.padding(vertical = 8.dp)) }
                 }

@@ -191,9 +191,12 @@ struct Pipeline: Sendable {
             throw PipelineError.everyChunkFailed
         }
         let finished = decoder.rules.finish(perChunk, context: decoder.settings.context)
-        var lines = finished.lines
+        // The signs that a kept line may be made up all the same (mark_doubt): it is greyed and marked, never left out.
+        var lines = Doubt.mark(finished.lines, rules: decoder.rules)
         let end = Transcript.lineTime(Double(total) / rate)
         if finished.madeUp > 0 { lines.append(.note(Transcript.madeUpNote(count: finished.madeUp), at: end)) }
+        let doubtful = lines.filter(\.doubtful).count
+        if doubtful > 0 { lines.append(.note(Transcript.doubtNote(count: doubtful), at: end)) }
         if unrecognised > 0 {
             lines.append(.note(Transcript.coverageNote(speechS: speech, unrecognisedS: Double(unrecognised)), at: end))
         }

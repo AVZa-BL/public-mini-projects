@@ -81,6 +81,19 @@ final class PipelineTests: XCTestCase {
             """)
     }
 
+    func testALoopSaidAgainIsMarkedDoubtfulAndKeptWithANote() async throws {
+        // A phrase 3 times back to back is a loop (weight 2); the same words 8 s later add copy-short (1): doubtful.
+        let engine = FakeEngine()
+        engine.text = "Hello there, hello there, hello there."
+        let lines = try await pipeline(engine).run(MemoryAudio(meeting))
+        let spoken = lines.filter(\.isSpeech)
+        XCTAssertEqual(spoken.map(\.doubt), [["loop"], ["loop", "copy-short"]])
+        XCTAssertEqual(spoken.map(\.doubtful), [false, true])
+        XCTAssertEqual(lines.last?.note, Transcript.doubtNote(count: 1))
+        XCTAssertTrue(Transcript.render(lines)
+            .contains("[00:00:09] [de] [doubtful: loop, copy-short] Hello there, hello there, hello there.\n"))
+    }
+
     func testAFailedChunkIsANoteAndAllFailedIsAnError() async throws {
         let engine = FakeEngine()
         engine.failing = true

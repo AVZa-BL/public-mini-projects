@@ -183,7 +183,7 @@ private fun Recording(r: RecordingUi) {
             r.liveNote?.let { Text(it, color = MaterialTheme.colorScheme.tertiary) }
             if (lines.isEmpty()) Text("The first lines come after the first pause in the speech.", style = MaterialTheme.typography.bodySmall)
             LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().height(320.dp)) {
-                items(lines) { line -> Text(Texts.line(line), style = MaterialTheme.typography.bodyMedium) }
+                items(lines) { line -> TranscriptText(line, Texts.line(line)) }
             }
         }
     }

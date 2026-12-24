@@ -775,6 +775,24 @@ and a short thanks or goodbye at speaking speed; no measured sign tells them apa
 collected from those reports and from other projects' filters) are in `mt.py` above `segment_lines`, and the tests check them
 against real sentences that must stay.
 
+**A line Whisper may have made up is greyed and marked, never left out** (1.20.0). Some of what gets through still carries
+signs: the speech detector heard no speech under it (`no-speech`, weight 3); a word or phrase over and over, back to back
+(`loop`, 2); more than 30 letters a second (`fast`, 2; more than 20 is `quick`, 1; a Chinese, Japanese or Korean character
+counts 2.5); the same words as the line before it on that track, at most 10 s later (`copy`, 2); the same words 3 times within
+10 minutes (`repeated`, 2: every copy); the line 25 dB or more under its chunk's speech (`quiet`, 1); no speech heard where
+something is audible (`no-speech-audible`, 1); a line decoded again in the track's main language (`lang-island`, 1); a line
+timed at or after the end of the audio (`past-audio`, 1). A line whose signs weigh 3 or more is **doubtful**: the window shows it
+in a fainter grey with a question-mark icon (its tooltip says why), Copy and every text file mark it after the speaker,
+`[00:12:03] [en] <Them> [doubtful: copy, repeated] Thank you.`, the translation files mark the same lines (the translator never
+sees the mark), `transcript.json` has the line's `doubt` (the signs) and `doubtful`, and a note at the end says how many lines
+are marked. In an audit of ten real recordings, judged from the text alone (without listening) and made before 1.16.0's
+filters, lines weighing 3 or more were bad (made up, misheard or in the wrong language) 49 times and real 27 times (39
+unsure); lines weighing 2 were bad 83 times and real 99 times, which is why 2 is not enough. A doubtful line is a line to check
+against the audio, not proof: "No, no, no, no" is a loop and often real. 1.16.0 to 1.19.0 already leave out many of the lines
+those numbers count, so how many doubtful lines are bad in a new transcript is not known. The iPhone and Android apps grey
+and mark lines by the signs in the text and times alone (`loop`, `fast`, `quick`, `copy`, `repeated`): their speech detectors
+give no probability per frame.
+
 **Live translation, side by side.** With languages chosen under *Also translate to* (`record --live --to Russian`, `follow --to
 Russian`, `--offline` for the local model), every line is translated as soon as it is shown: the line appears first, its
 translation a moment later beside it. The transcript pane shows the text and, beside it, every translation, one column each, under
@@ -1110,7 +1128,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.19.0.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.20.0.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1140,6 +1158,9 @@ it ended, and quitting the app did not help (the lock is let go only when the pr
 language that won a chunk below 95 % is checked against the likeliest listed one (the phone apps do the same), a line in a
 language heard nowhere else on its track is decoded again in the track's main language, and a job with one language set says
 that everything is then written in it.
+1.20.0 greys and marks a line Whisper may have made up instead of leaving it out (see *A line Whisper may have made up is greyed
+and marked*): signs weighing 3 or more make it doubtful, shown in the window, in every text file (`[doubtful: signs]`) and in
+`transcript.json`; the phone apps do the same with the signs found in the text and times.
 
 ## Tests
 

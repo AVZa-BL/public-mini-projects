@@ -175,6 +175,20 @@ class MadeUpRules private constructor(
         /** made_up.json "word_char" (Python's \w without "_"): a letter or a digit. */
         private fun isLetterOrDigit(cp: Int) = PyText.isWord(cp) && cp != '_'.code
 
+        /** Python's str.split() (made_up.json "loop_split"): the words of a text between runs of white space. */
+        fun words(text: String): List<String> {
+            val s = PyText.codePoints(text)
+            val words = ArrayList<String>()
+            var k = 0
+            while (k < s.size) {
+                while (k < s.size && PyText.isSpace(s[k])) k++
+                val start = k
+                while (k < s.size && !PyText.isSpace(s[k])) k++
+                if (k > start) words.add(PyText.string(s, start, k))
+            }
+            return words
+        }
+
         /**
          * _has_word (mt.py): a letter or a digit after NFKC. A line of punctuation, symbols or a lone combining mark is
          * nothing anybody said.
@@ -351,18 +365,8 @@ class MadeUpRules private constructor(
      * joined by one space. Cutting again changes nothing.
      */
     fun cutLoops(text: String): String {
-        val s = PyText.codePoints(text)
-        val words = ArrayList<String>()
-        var k = 0
-        while (k < s.size) {
-            while (k < s.size && PyText.isSpace(s[k])) k++
-            val start = k
-            while (k < s.size && !PyText.isSpace(s[k])) k++
-            if (k > start) words.add(PyText.string(s, start, k))
-        }
-        val keys = words.map { word ->
-            CaseFold.fold(Normalizer.normalize(word, Normalizer.Form.NFKC)).filter(::isLetterOrDigit)
-        }
+        val words = words(text)
+        val keys = words.map(::wordKey)
         val c = constants
         val out = ArrayList<String>()
         var cut = false
@@ -395,6 +399,11 @@ class MadeUpRules private constructor(
         }
         return if (cut) out.joinToString(" ") else text
     }
+
+    /** _word_key (mt.py): a word as loops compare it ([cutLoops], [Doubt.looped]): its letters and digits, case folded
+     *  (NFKC, then str.casefold, then "word_char"); empty for a word with none. */
+    fun wordKey(word: String): List<Int> =
+        CaseFold.fold(Normalizer.normalize(word, Normalizer.Form.NFKC)).filter(::isLetterOrDigit)
 
     /**
      * made_up (mt.py:3870-3896): why a spoken line is one Whisper made up on noise, or null. In every context a line

@@ -149,7 +149,8 @@ struct RecordingPane: View {
                 if let backlog = session.backlogText { Text(backlog).font(.caption).foregroundStyle(.orange) }
                 ScrollViewReader { proxy in
                     List(Array(session.liveLines.enumerated()), id: \.offset) { item in
-                        Text(Transcript.format(item.element)).font(.callout).id(item.offset)
+                        Text(Transcript.format(item.element)).font(.callout).foregroundStyle(LineRow.style(item.element))
+                            .id(item.offset)
                     }
                     .listStyle(.plain)
                     .onChange(of: session.liveLines.count) { _, count in

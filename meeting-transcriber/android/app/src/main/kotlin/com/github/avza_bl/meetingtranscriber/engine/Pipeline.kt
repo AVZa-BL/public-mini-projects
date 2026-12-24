@@ -2,6 +2,7 @@ package com.github.avza_bl.meetingtranscriber.engine
 
 import com.github.avza_bl.meetingtranscriber.core.ChunkCheckpoint
 import com.github.avza_bl.meetingtranscriber.core.Chunking
+import com.github.avza_bl.meetingtranscriber.core.Doubt
 import com.github.avza_bl.meetingtranscriber.core.Granularity
 import com.github.avza_bl.meetingtranscriber.core.LanguageProbability
 import com.github.avza_bl.meetingtranscriber.core.LanguageRule
@@ -191,9 +192,12 @@ class Pipeline(val decoder: ChunkDecoder, val model: String, private val clock: 
         }
         if (failed > 0 && failed == chunks.size) throw EveryChunkFailedException()
         val (finished, madeUp) = decoder.rules.finish(perChunk, decoder.settings.context)
-        val lines = finished.toMutableList()
+        // The signs that a kept line may be made up all the same (mark_doubt): it is greyed and marked, never left out.
+        val lines = Doubt.mark(decoder.rules, finished).toMutableList()
         val end = Transcript.lineTime(total / RATE)
         if (madeUp > 0) lines.add(TranscriptLine.note(Transcript.madeUpNote(madeUp), end))
+        val doubtful = lines.count { it.doubtful }
+        if (doubtful > 0) lines.add(TranscriptLine.note(Transcript.doubtNote(doubtful), end))
         if (unrecognised > 0) lines.add(TranscriptLine.note(Transcript.coverageNote(speech, unrecognised.toDouble()), end))
         if (lines.none { it.isSpeech }) lines.add(TranscriptLine.note(noSpeechNote(), end))
         return lines

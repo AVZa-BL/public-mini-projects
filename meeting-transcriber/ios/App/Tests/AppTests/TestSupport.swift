@@ -39,11 +39,13 @@ struct FakeFailure: Error, LocalizedError {
 }
 
 /// A speech engine without a model: loud audio is English, quieter audio German, and each chunk decodes to one
-/// segment of its whole length. `credits` makes the German chunks a subtitle credit; `failing` makes every decode fail.
+/// segment of its whole length. `credits` makes the German chunks a subtitle credit; `text` makes every chunk that text;
+/// `failing` makes every decode fail.
 final class FakeEngine: SpeechEngine, @unchecked Sendable {
     let model = "fake-model"
     let engine = "Fake 1.0"
     var credits = false
+    var text: String?
     var failing = false
     private let lock = NSLock()
     private var detections = 0
@@ -68,7 +70,8 @@ final class FakeEngine: SpeechEngine, @unchecked Sendable {
     func decode(_ samples: [Float], language: String) async throws -> [DecodedSegment] {
         count(detection: false)
         if failing { throw FakeFailure() }
-        let text = language == "en" ? " Hello there." : credits ? " Субтитры сделал DimaTorzok" : " Guten Tag."
+        let text = self.text.map { " " + $0 }
+            ?? (language == "en" ? " Hello there." : credits ? " Субтитры сделал DimaTorzok" : " Guten Tag.")
         return [DecodedSegment(start: 0, end: Double(samples.count) / 16000, text: text, logprob: -0.2, temperature: 0,
                                compression: 1.2)]
     }

@@ -94,8 +94,14 @@ struct TranscriptRow: View, Equatable {
                     if let speaker = line.speaker {
                         Text(speaker).font(.caption.bold()).foregroundStyle(Palette.speaker(speaker))
                     }
+                    if line.doubtful {
+                        // Greyed, never hidden: about half the lines with such signs were real in the audit behind them.
+                        Image(systemName: "questionmark.circle").font(.caption).foregroundStyle(Palette.doubtful)
+                            .help(DoubtSign.help(line.doubt))
+                            .accessibilityLabel(DoubtSign.help(line.doubt))
+                    }
                     Text(line.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(line.live ? Color.secondary : Color.primary)
+                        .foregroundStyle(TranscriptRow.textColor(line))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(translations, id: \.self) { language in
@@ -106,6 +112,13 @@ struct TranscriptRow: View, Equatable {
             }
             .padding(.vertical, 1)
         }
+    }
+}
+
+extension TranscriptRow {
+    /// A doubtful line's text (and its translations) in the faintest grey; a live line's in the secondary one.
+    static func textColor(_ line: TranscriptLine) -> Color {
+        return line.doubtful ? Palette.doubtful : (line.live ? Color.secondary : Color.primary)
     }
 }
 
@@ -144,7 +157,7 @@ struct TranslationCell: View {
         VStack(alignment: .leading, spacing: 1) {
             if let text = line.tr[language] {
                 Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(line.live ? Color.secondary : Color.primary)
+                    .foregroundStyle(TranscriptRow.textColor(line))
                 if timings, let caption = TranslationCell.timing(ms: line.trMs[language], by: line.trBy[language]) {
                     Text(caption).font(.caption2).foregroundStyle(.secondary)
                 }

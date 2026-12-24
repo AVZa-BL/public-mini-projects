@@ -279,8 +279,10 @@ def made_up_rules():
         "initial_guard": literal(mt._sentences, r"(?:^|\s)\w$"),
         # _has_word and _cut_loops (1.16.0): a letter or digit is Python's \w without '_', after NFKC; a loop's words are
         # split as str.split splits and keyed by their letters and digits, case folded (str.casefold)
-        "word_char": (literal(mt._cut_loops, r"[^\W_]"), literal(mt._has_word, r"[^\W_]"))[1],
-        "loop_split": (literal(mt._cut_loops, "text.split()"), literal(mt._cut_loops, ".casefold()"), "str.split")[2],
+        "word_char": (literal(mt._word_key, r"[^\W_]"), literal(mt._has_word, r"[^\W_]"))[1],
+        "loop_split": (literal(mt._cut_loops, "text.split()"), literal(mt._cut_loops, "_word_key(w)"),
+                       literal(mt._looped, "text.split()"), literal(mt._looped, "_word_key(word)"),
+                       literal(mt._word_key, ".casefold()"), "str.split")[5],
         "constants": {
             "overhang_s": mt.OVERHANG_S,                                         # mt.py:3797
             "no_duration_s": mt.NO_DURATION_S,                                   # _no_duration
@@ -386,6 +388,14 @@ def said(text, t=0.0, end=None):
 SCREEN_CASES = ((2.0, 2.0, True), (29.0, 2.0, True), (2.0, 2.0, False), (29.0, 30.0, True))
 
 
+# _looped at its edges: one word 3 and 4 times, a phrase twice and 3 times, a phrase longer than loop_words, a loop cut
+# before (loop_keep copies and "…") and one that is not, words without a letter or digit passed over, case and
+# punctuation aside.
+LOOP_EDGES = ["No, no, no, no", "да, да, да", "one two one two one two", "one two one two", "a b c a b c a b c",
+              "a b c d a b c d a b c d", "a b c d e a b c d e a b c d e", "God God god …", "God god …", "a - a - a - a",
+              "Thank you. Thank you. Thank you.", "", "… … … …", "ja ja ja …", "x … x x x", "Ok, OK, ok. OK!"]
+
+
 def made_up_vectors():
     vectors = []
     for text in corpus():
@@ -453,6 +463,11 @@ def constants():
         "transcript_line": mt.LINE.pattern, "note_line": mt.NOTE_LINE.pattern,         # mt.py:5615-5616
         "note_templates": note_templates(),
         "repeated_outro": mt.REPEATED,                                                 # mt.py:3959, the made_up value
+        # mark_doubt: every sign with its weight, in mt.py's order (signs of one weight are written in this order)
+        "doubt_signs": [[sign, weight] for sign, weight in mt.DOUBT_WEIGHTS.items()],
+        "doubt_strength": mt.DOUBT_STRENGTH, "doubt_mark": mt.DOUBT_MARK,
+        "fast_lps": mt.FAST_LPS, "quick_lps": mt.QUICK_LPS, "speed_min_s": mt.SPEED_MIN_S,
+        "copy_s": mt.COPY_S, "repeat_s": mt.REPEAT_S, "repeat_times": mt.REPEAT_TIMES,
     }
 
 
@@ -636,6 +651,16 @@ FMT_LINES = [
     ({"t": 1325.0, "note": "Paused here for 2 min 5 s (phone call)"}, None),
     ({"t": 5.5, "note": "speech not recognised for 6 s"}, None),
     ({"t": None, "lang": None, "conf": 1.0, "text": "A plain line of a loaded text"}, None),
+    # a doubtful line (mark_doubt): "[doubtful: signs] " after the speaker, in every file; weaker signs write nothing
+    ({"t": 7.0, "end": 9.0, "lang": "en", "conf": 0.9, "text": "Thank you for watching.", "doubt": ["copy", "repeated"],
+      "doubtful": True}, None),
+    ({"t": 7.0, "lang": "en", "conf": 0.9, "text": "Спасибо.", "doubt": ["no-speech"], "doubtful": True, "speaker": "Them"},
+     None),
+    ({"t": 7.0, "lang": "ru", "conf": 0.3, "text": "Спасибо.", "doubt": ["loop", "quick"], "doubtful": True}, "Thanks."),
+    ({"t": 7.0, "lang": "en", "conf": 0.9, "text": "<laughs> ok", "doubt": ["no-speech"], "doubtful": True}, None),
+    ({"t": 7.0, "lang": "en", "conf": 0.9, "text": "fine", "doubt": ["quick"]}, None),
+    ({"t": 7.0, "lang": "en", "conf": 0.9, "text": "[doubtful: loop] is what I said"}, None),
+    ({"t": 7.0, "lang": "en", "conf": 0.9, "text": "x", "doubtful": True}, None),
 ]
 
 
@@ -650,6 +675,10 @@ PARSE_TEXTS = [
     "  [00:00:05] [zh?] 谢谢大家。  \n\n\nplain text line\n[100:00:00] [en] A hundred hours in.\n",
     "[00:00:01] [yue] 唔該。\r\n[00:00:02] [haw?] Aloha.\r\n# [00:00:03] a note\r\n",
     "[0:00:01] [en] one digit hour\n[00:00:01] [en] [x] bracket text\n[00:00:01] [] no tag\n#not a note\n",
+    "[00:00:07] [en] [doubtful: copy, repeated] Thank you for watching.\n[00:00:08] [en] <Them> [doubtful: no-speech] Да.\n"
+    "[00:00:09] [en] [doubtful: no-speech] \u200b<laughs> ok\n[00:00:10] [en] \u200b[doubtful: loop] said\n"
+    "[00:00:11] [en] [doubtful] x\n[00:00:12] [en] [doubtful: Loop] upper case\n[00:00:13] [en] [doubtful:loop] no space\n"
+    "[00:00:14] [en] [Doubtful: loop] capital\n",
 ]
 
 
@@ -678,6 +707,9 @@ ROUND_TRIP = [
     "[01:02:05] [ru] Хорошо, я подготовил цифры.\n"
     "# 3 lines that Whisper makes up on noise (subtitle credits, outros said again and again) were left out\n",
     "[00:00:01] [en] <Speaker 1> Hello.\n[00:00:02] [ru?] <Speaker 2> Привет.\n",
+    "[00:00:07] [en] [doubtful: copy, repeated] Thank you for watching.\n[00:00:08] [en] <Them> [doubtful: loop, quick] Да.\n"
+    "[00:00:09] [en] [doubtful: no-speech] \u200b<laughs> ok\n[00:00:10] [en] \u200b[doubtful: loop] said\n"
+    "# 2 lines marked doubtful: Whisper may have made them up (the mark names the signs); kept, check them against the audio\n",
 ]
 
 
@@ -689,6 +721,48 @@ def round_trip_vectors():
             sys.exit("export_shared.py: a round-trip text does not come back from parse_transcript + render")
         out.append({"text": text})
     return out
+
+
+DOUBT_TRACKS = [
+    # copies, repeats and loops: (t, end, text) on one track, in time order
+    [(1.0, 3.0, "Thank you for watching."), (4.0, 6.0, "Thank you for watching."), (7.0, 9.0, "Thank you for watching.")],
+    [(1.0, 2.0, "Да, да."), (2.5, 3.5, "Да, да."), (20.0, 21.0, "Да, да.")],
+    [(0.0, 2.0, "We meet on Monday then."), (11.0, 13.0, "We meet on Monday then.")],
+    [(0.0, 2.0, "We meet on Monday then."), (10.0, 12.0, "we meet, on MONDAY then!")],
+    [(0.0, 2.0, "ok ok ok"), (300.0, 302.0, "ok ok ok"), (599.0, 601.0, "ok ok ok"), (1300.0, 1302.0, "ok ok ok")],
+    [(0.0, 2.0, "Nu uitați să vă abonați"), (300.0, 302.0, "Nu uitați să vă abonați"), (601.0, 603.0, "Nu uitați să vă abonați")],
+    [(0.0, 2.0, "Nu uitați să vă abonați"), (300.0, 302.0, "Nu uitați să vă abonați"), (600.0, 602.0, "Nu uitați să vă abonați")],
+    [(0.0, 2.0, "Hello there."), (1.0, 2.0, "Hello there."), (1.5, 2.5, "Hello there.")],
+    [(0.0, 3.0, "No, no, no, no"), (5.0, 8.0, "да, да, да"), (10.0, 13.0, "one two one two one two"),
+     (15.0, 18.0, "God God god …"), (20.0, 23.0, "a - a - a - a")],
+    # speed: letters a second over speed_min_s, Han, kana and Hangul at 2.5
+    [(0.0, 1.0, "abcdefghijklmnopqrstuvwxyzabcd"), (2.0, 3.0, "abcdefghijklmnopqrstuvwxyzabcde"),
+     (4.0, 5.0, "abcdefghijklmnopqrst"), (6.0, 7.0, "abcdefghijklmnopqrstu"), (8.0, 8.2, "abcdefghijklmnopqrstuvwxyz"),
+     (9.0, None, "abcdefghijklmnopqrstuvwxyz"), (10.0, 10.3, "abcdefg"), (11.0, 12.0, "谢谢大家谢谢大家谢谢"),
+     (13.0, 14.0, "谢谢大家谢谢大家谢谢大家谢"), (15.0, 16.0, "1234567890123456789012345678901234"),
+     (17.0, 18.0, "ありがとうございましたありがと")],
+    [(0.0, 0.3, "abcdefghij")],                         # exactly speed_min_s (0.3 - 0.0 is 0.3; 10.3 - 10.0 is not)
+    # weights add up: a copy that is also fast (4), quick and a loop (3), quick alone (1)
+    [(0.0, 1.0, "Thank you, thank you all for coming."), (1.0, 2.0, "Thank you, thank you all for coming."),
+     (5.0, 6.0, "no no no no no no no no no no no no"), (8.0, 9.0, "a really quick little line")],
+]
+
+
+def doubt_vectors():
+    """mark_doubt on one phone track (no speech detector, no islands, no audio end): every line's doubt and doubtful."""
+    out = []
+    for track in DOUBT_TRACKS:
+        lines = [{"t": t, **({"end": end} if end is not None else {}), "lang": "en", "conf": 0.9, "text": text}
+                 for t, end, text in track]
+        mt.mark_doubt(lines)
+        out.append({"lines": [{"t": t, "end": end, "text": text} for t, end, text in track],
+                    "out": [{"doubt": l.get("doubt", []), "doubtful": bool(l.get("doubtful"))} for l in lines]})
+    return out
+
+
+def doubt_note_vectors():
+    return [{"count": n, "track": None if pos is None else pos[0], "note": mt.doubt_note(n, pos)}
+            for n, pos in [(1, None), (2, None), (40, None), (1, (2, "system"))]]
 
 
 def pause_note_vectors():
@@ -875,12 +949,16 @@ ABOUT = {
     "group_spans": "VAD speech spans [start, end] in samples to chunks [a, b] in samples",
     "segment_lines": "decoded segments (seconds from the chunk start a, in samples) to transcript lines; logprob, temp and cr travel as _lp, _temp, _cr for the made-up screen, which removes them",
     "hms": "the time of a line or note: whole seconds, cut, hours with two or more digits",
-    "fmt": "one line of a transcript file; text, when not null, is the translated text written in place of the line's own",
-    "parse_transcript": "a transcript text to lines; [xx?] reads back as conf 0.0, [xx] as 1.0",
+    "fmt": "one line of a transcript file; text, when not null, is the translated text written in place of the line's own; a doubtful line gets '[doubtful: signs] ' after the speaker, and a text starting with '[doubtful' the zero-width space",
+    "parse_transcript": "a transcript text to lines; [xx?] reads back as conf 0.0, [xx] as 1.0; '[doubtful: signs] ' after the speaker reads back as doubtful true and doubt (the signs; none for '[doubtful] ')",
     "render": "the lines (and translated texts) to a file's text: LF after every line",
     "round_trip": "texts that parse_transcript then render give back byte for byte",
     "pause_note": "the note text of a pause, with its time; the phone adds ' (phone call)' or ' (another app took the microphone)'",
     "made_up_note": "the note counting the made-up lines left out (the phones have one track: track null)",
+    "doubt": "mark_doubt of one track's lines (t, end, text; end null: not known) in time order, as a phone has them: each line's signs strongest first (constants.doubt_signs: weight, then that order) and doubtful (they weigh constants.doubt_strength or more); the phones compute the text signs only: loop, fast, quick, copy, copy-short, repeated, repeated-short",
+    "doubt_note": "the note counting the lines marked doubtful (the phones have one track: track null)",
+    "made_up.looped": "_looped of every text of the corpus: one word 4 times or a 2 to loop_words word phrase 3 times back to back (words compared as cut_loops compares them, a word without a letter or digit passed over), or loop_keep copies of one word before a cut loop's '…'",
+    "made_up.letters": "_letters of every text of the corpus: str.isalpha characters, Han, kana and Hangul (U+3040-30FF, U+3400-9FFF, U+AC00-D7AF) counted 2.5",
     "header_notes": "notes given at the start: '[hh:mm:ss] text' is placed at that time, anything else at t 0",
     "translation_file_name": "<stem>.<Language>.txt for a stem and a language name",
     "hour_stamp": "the export subfolder of a meeting, from its data folder's name",
@@ -919,6 +997,8 @@ def core_vectors(language_names):
         "round_trip": round_trip_vectors(),
         "pause_note": pause_note_vectors(),
         "made_up_note": made_up_note_vectors(),
+        "doubt": doubt_vectors(),
+        "doubt_note": doubt_note_vectors(),
         "header_notes": header_notes_vectors(),
         "translation_file_name": translation_name_vectors(language_names),
         "hour_stamp": hour_stamp_vectors(),
@@ -932,6 +1012,8 @@ def core_vectors(language_names):
             "repeated": repeated_outro_vectors(),
             "replay": replay_vectors(),
             "cut_loops": [{"text": t, "cut": mt._cut_loops(t)} for t in texts],
+            "looped": [{"text": t, "looped": mt._looped(t)} for t in texts + LOOP_EDGES],
+            "letters": [{"text": t, "letters": mt._letters(t)} for t in texts],
             "duration": duration_vectors(),
         },
     }

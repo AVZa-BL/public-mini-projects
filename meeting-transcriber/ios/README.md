@@ -137,7 +137,7 @@ keeps its data out of cloud backups and device transfers.
 ## What is tested where
 
 - **CI** (`swift test` on Linux and `xcodebuild test` on an iOS simulator): the transcript format, the language rule,
-  chunking, the made-up line filter, the speed check's choice, the model catalogue, the meeting folder, the recorder's
+  chunking, the made-up line filter, the signs of doubt and their mark (1.20.0), the speed check's choice, the model catalogue, the meeting folder, the recorder's
   file writing with synthetic audio, and the pipeline with a fake engine. A manual run also downloads the tiny model and
   transcribes the clip on the simulator (CPU only); it passed once (30 Nov 2026). The app is built for a device, unsigned.
 - **Only your iPhone** proves the microphone, the speed, recording with the screen locked, interruptions, finishing in
@@ -169,6 +169,7 @@ Do these on each iPhone. Write down the values in brackets.
 | P9 | 7-day reinstall | when the app no longer opens, ⌘R again | the meetings are all still there |
 | P10 | Languages | speak 20 s English, 20 s Russian, 20 s German | three blocks tagged en, ru, de; no `[xx?]` on clear speech |
 | P11 | Made-up lines | record 2 min of silence and room noise | no subtitle credits or outros; a note says how many lines were left out, or none was needed |
+| P11b | Doubtful lines (1.20.0) | record 1 min saying "We meet on Monday then." about every 5 s | from the second copy on the lines are grey and read `[doubtful: copy, repeated]` (live and in the meeting); a note says how many lines are marked; Share > Text files has the same marks |
 | P12 | Translation | Settings > Translation languages: Russian to English, Download; meeting > Translate to… > English | `<name>.English.txt` with the same times and tags |
 | P13 | Battery and heat | battery % before and after P4 and its transcription | [battery % used], [thermal max] (meeting > Info) |
 | P14 | Quiet speech at a distance | with the iPhone on a table, record 2 min of one person speaking normally 1 m away, then a second meeting of 2 min at 2 m. For each: Share > **Audio** (the meeting's audio.wav as `<name>.wav`) and **Text files** to the Mac, then in `meeting-transcriber/` run `python3 mt.py transcribe ~/Downloads/<name>.wav --out ~/Downloads/mac` (its own folder, so the phone's file is not overwritten) | the phone's `~/Downloads/<name>.transcript.txt` has the sentences of mt.py's `~/Downloads/mac/<name>.transcript.txt` (a stretch of speech missing on the phone, or no speech found, is a fail); [sentences phone / mt.py] at 1 m and at 2 m |

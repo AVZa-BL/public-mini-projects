@@ -305,18 +305,8 @@ public struct MadeUpRules: Sendable {
     /// str.casefold, then "word_char"); a word with no letter or digit never starts a copy. A cut line's words are joined
     /// by one space. Cutting again changes nothing.
     public func cutLoops(_ text: String) -> String {
-        let s = Array(text.unicodeScalars)
-        var words: [String] = []
-        var i = 0
-        while i < s.count {
-            while i < s.count, PyText.isSpace(s[i]) { i += 1 }
-            let start = i
-            while i < s.count, !PyText.isSpace(s[i]) { i += 1 }
-            if i > start { words.append(PyText.string(s[start..<i])) }
-        }
-        let keys: [[Unicode.Scalar]] = words.map { word in
-            CaseFold.fold(word.precomposedStringWithCompatibilityMapping).filter { PyText.isWord($0) && $0 != "_" }
-        }
+        let words = Self.words(text)
+        let keys = words.map(Self.wordKey)
         let k = constants
         var out: [String] = []
         var cut = false
@@ -343,6 +333,26 @@ public struct MadeUpRules: Sendable {
             at += 1
         }
         return cut ? out.joined(separator: " ") : text
+    }
+
+    /// Python's str.split() (made_up.json "loop_split"): the words of a text between runs of white space.
+    static func words(_ text: String) -> [String] {
+        let s = Array(text.unicodeScalars)
+        var words: [String] = []
+        var i = 0
+        while i < s.count {
+            while i < s.count, PyText.isSpace(s[i]) { i += 1 }
+            let start = i
+            while i < s.count, !PyText.isSpace(s[i]) { i += 1 }
+            if i > start { words.append(PyText.string(s[start..<i])) }
+        }
+        return words
+    }
+
+    /// _word_key (mt.py): a word as loops compare it (`cutLoops`, `Doubt.looped`): its letters and digits, case folded
+    /// (NFKC, then str.casefold, then "word_char"); empty for a word with none.
+    static func wordKey(_ word: String) -> [Unicode.Scalar] {
+        CaseFold.fold(word.precomposedStringWithCompatibilityMapping).filter { PyText.isWord($0) && $0 != "_" }
     }
 
     /// made_up (mt.py:3870-3896): why a spoken line is one Whisper made up on noise, or nil. In every context a line
