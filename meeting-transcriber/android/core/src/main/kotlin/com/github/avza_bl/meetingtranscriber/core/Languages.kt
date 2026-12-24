@@ -42,6 +42,10 @@ object LanguageRule {
     /** mt.py:55 UNLISTED_CONF: a language outside several chosen ones wins a chunk when Whisper is this sure of it. */
     const val UNLISTED_CONF = 0.7
 
+    /** mt.py:56 UNLISTED_SURE: an unlisted language that won under this is checked: the best listed language is decoded
+     *  too and the likelier decode kept (retryLanguage). */
+    const val UNLISTED_SURE = 0.95
+
     /**
      * whisper.cpp's probabilities (whisper_lang_auto_detect: index i is the language whisper_lang_str(i)), best first.
      * A tie keeps Whisper's order, as faster-whisper's sorted() does for mt.py.
@@ -100,11 +104,15 @@ object LanguageRule {
     fun decide(probs: List<LanguageProbability>, allowed: List<String>, forced: String?): LanguageChoice =
         if (!forced.isNullOrEmpty()) LanguageChoice(forced, 1.0, false) else choose(probs, allowed)
 
-    /** decode_unit (mt.py:3477-3482): the second language to decode when the first choice is unsure (conf below
-     *  LOW_CONF, not a guess, not forced): the runner-up among several allowed ones, or with none allowed Whisper's own
-     *  second choice. null: decode once. */
+    /** retry_language (mt.py): the second language to decode when the first choice is in doubt (never when forced).
+     *  Unsure (conf below LOW_CONF, not a guess): the runner-up among several allowed ones, or with none allowed
+     *  Whisper's own second choice. An unlisted language that won (a guess) under UNLISTED_SURE: the best listed one.
+     *  null: decode once. */
     fun retryLanguage(probs: List<LanguageProbability>, allowed: List<String>, forced: String?, choice: LanguageChoice): String? {
         if (!forced.isNullOrEmpty()) return null
+        if (choice.guess && allowed.size > 1 && choice.lang !in allowed && choice.conf < UNLISTED_SURE) {
+            return bestAllowed(probs, allowed)?.first
+        }
         if (choice.guess || choice.conf >= LOW_CONF) return null
         val other = when {
             allowed.size > 1 -> runnerUp(probs, allowed, choice.lang)
@@ -121,8 +129,8 @@ object LanguageRule {
         return if (values.isEmpty()) Double.NEGATIVE_INFINITY else values.sum() / values.size
     }
 
-    /** decode_unit (mt.py:3470-3486): decide, decode, and when unsure decode the retry language too and keep the likelier
-     *  one (by mean log-probability; the first on a tie). conf and guess stay those of the first choice. */
+    /** decode_unit (mt.py): decide, decode, and when in doubt decode the retry language too and keep the likelier one
+     *  (by mean log-probability; the first on a tie). conf and guess stay those of the first choice. */
     inline fun decodeUnit(probs: List<LanguageProbability>, allowed: List<String>, forced: String?,
                           decode: (String) -> List<DecodedSegment>): Pair<List<DecodedSegment>, LanguageChoice> {
         var choice = decide(probs, allowed, forced)

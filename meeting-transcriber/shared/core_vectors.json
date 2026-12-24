@@ -6,7 +6,7 @@
   "claim_stem": "the stem a meeting's files get in an export folder that already holds the files in existing (another meeting's)",
   "constants": "mt.py's constants of chunking and language choice; granularity: name -> [min_s, pause_ms]; vad: the Silero options (min_silence is the granularity's pause); note_templates: {s} whole seconds, {percent}, {error} '<type>: <message>'",
   "data_folder": "a meeting's data folder name from the start time stamp, its name (null or empty: none) and its number n in that second",
-  "decode_unit": "the decision as decoding makes it: forced is the one language listed (else null; conf 1.0, no detection); logprob: the mean log-probability a decode in that language gives (a language not given decodes to nothing); decoded: the languages decoded, in order; with conf below low_conf and no guess the runner-up (allowed has several) or Whisper's second language (allowed empty) is decoded too and the likelier kept",
+  "decode_unit": "the decision as decoding makes it: forced is the one language listed (else null; conf 1.0, no detection); logprob: the mean log-probability a decode in that language gives (a language not given decodes to nothing); decoded: the languages decoded, in order; with conf below low_conf and no guess the runner-up (allowed has several) or Whisper's second language (allowed empty) is decoded too and the likelier kept; an unlisted language that won (a guess, allowed has several) with conf below constants.unlisted_sure: the best allowed language is decoded too and the likelier kept; conf and guess stay those of the first decision",
   "fmt": "one line of a transcript file; text, when not null, is the translated text written in place of the line's own",
   "group_spans": "VAD speech spans [start, end] in samples to chunks [a, b] in samples",
   "header_notes": "notes given at the start: '[hh:mm:ss] text' is placed at that time, anything else at t 0",
@@ -354,6 +354,7 @@
   "split_second": 0.03,
   "transcript_line": "^\\[(\\d+):(\\d\\d):(\\d\\d)\\] \\[([^\\]?\\s]+)(\\?)?\\] (?:<([^<>]+)> )?(.*)$",
   "unlisted_conf": 0.7,
+  "unlisted_sure": 0.95,
   "vad": {
    "max_speech_s": 30,
    "min_speech_ms": 250,
@@ -379,7 +380,7 @@
   {"allowed":[],"conf":0.45,"decoded":["en"],"forced":null,"guess":false,"lang":"en","logprob":{"en":-0.5},"probs":[["en",0.45]]},
   {"allowed":[],"conf":0.45,"decoded":["en","de"],"forced":null,"guess":false,"lang":"en","logprob":{"en":-0.5},"probs":[["en",0.45],["de",0.4]]},
   {"allowed":["en","ru"],"conf":0.4,"decoded":["en","ru"],"forced":null,"guess":false,"lang":"ru","logprob":{"en":-0.7,"ru":-0.3},"probs":[["de",0.42],["en",0.4],["ru",0.18]]},
-  {"allowed":["en","ru"],"conf":0.8,"decoded":["fr"],"forced":null,"guess":true,"lang":"fr","logprob":{"en":-0.2,"fr":-0.3},"probs":[["fr",0.8],["en",0.1]]},
+  {"allowed":["en","ru"],"conf":0.8,"decoded":["fr","en"],"forced":null,"guess":true,"lang":"en","logprob":{"en":-0.2,"fr":-0.3},"probs":[["fr",0.8],["en",0.1]]},
   {"allowed":["en","ru"],"conf":0.3,"decoded":["en","ru"],"forced":null,"guess":false,"lang":"ru","logprob":{"en":-0.9,"ru":-0.1},"probs":[["fr",0.5],["en",0.3],["ru",0.2]]},
   {"allowed":["en","ru"],"conf":0.3,"decoded":["en","ru"],"forced":null,"guess":false,"lang":"ru","logprob":{"en":-0.9,"ru":-0.1},"probs":[["en",0.3],["ru",0.25]]},
   {"allowed":["en","ru"],"conf":0.3,"decoded":["en","ru"],"forced":null,"guess":false,"lang":"en","logprob":{"en":-0.1,"ru":-0.9},"probs":[["en",0.3],["ru",0.25]]},
@@ -387,7 +388,15 @@
   {"allowed":[],"conf":0.0,"decoded":["en"],"forced":null,"guess":true,"lang":"en","logprob":{"en":-0.3},"probs":[]},
   {"allowed":["de","en"],"conf":0.0,"decoded":["de"],"forced":null,"guess":true,"lang":"de","logprob":{"de":-0.3},"probs":[]},
   {"allowed":[],"conf":0.5,"decoded":["en"],"forced":null,"guess":false,"lang":"en","logprob":{"de":-0.1,"en":-0.9},"probs":[["en",0.5],["de",0.4]]},
-  {"allowed":[],"conf":0.49,"decoded":["en","de"],"forced":null,"guess":false,"lang":"de","logprob":{"de":-0.1,"en":-0.9},"probs":[["en",0.495],["de",0.4]]}
+  {"allowed":[],"conf":0.49,"decoded":["en","de"],"forced":null,"guess":false,"lang":"de","logprob":{"de":-0.1,"en":-0.9},"probs":[["en",0.495],["de",0.4]]},
+  {"allowed":["en","ru"],"conf":0.8,"decoded":["fr","en"],"forced":null,"guess":true,"lang":"fr","logprob":{"en":-0.3,"fr":-0.2},"probs":[["fr",0.8],["en",0.1]]},
+  {"allowed":["en","ru"],"conf":0.8,"decoded":["fr","ru"],"forced":null,"guess":true,"lang":"fr","logprob":{"fr":-0.3,"ru":-0.3},"probs":[["fr",0.8],["ru",0.15]]},
+  {"allowed":["en","de"],"conf":0.7,"decoded":["fr","en"],"forced":null,"guess":true,"lang":"en","logprob":{"en":-0.4,"fr":-0.5},"probs":[["fr",0.7],["en",0.2]]},
+  {"allowed":["en","de"],"conf":0.94,"decoded":["fr","de"],"forced":null,"guess":true,"lang":"de","logprob":{"de":-0.4,"fr":-0.5},"probs":[["fr",0.944],["de",0.05]]},
+  {"allowed":["en","de"],"conf":0.95,"decoded":["fr"],"forced":null,"guess":true,"lang":"fr","logprob":{"de":-0.4,"fr":-0.5},"probs":[["fr",0.949],["de",0.05]]},
+  {"allowed":["en","ru"],"conf":0.95,"decoded":["fr"],"forced":null,"guess":true,"lang":"fr","logprob":{"en":-0.1,"fr":-0.9},"probs":[["fr",0.95],["en",0.05]]},
+  {"allowed":["en","de"],"conf":0.85,"decoded":["fr","en"],"forced":null,"guess":true,"lang":"fr","logprob":{"fr":-0.6},"probs":[["fr",0.85],["en",0.1]]},
+  {"allowed":["en","de"],"conf":0.85,"decoded":["fr","en"],"forced":null,"guess":true,"lang":"en","logprob":{"en":-0.8},"probs":[["fr",0.85],["en",0.1]]}
  ],
  "fmt": [
   {"line":{"conf":0.98,"end":8.9,"lang":"en","t":4.12,"text":"Let's start with the budget."},"out":"[00:00:04] [en] Let's start with the budget.","text":null},

@@ -53,6 +53,7 @@ def resolve_granularity(granularity, languages):
 
 LOW_CONF = 0.5        # below this the language tag is shown as a guess: [ru?]
 UNLISTED_CONF = 0.7   # a language outside the chosen list wins a chunk when Whisper is at least this sure of it
+UNLISTED_SURE = 0.95  # under this the best listed language is decoded too and the likelier decode kept (decode_unit)
 
 
 def only_listed():
@@ -2783,6 +2784,15 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
         save_speed(speed_key, sorted(chunk_times)[len(chunk_times) // 2])
     if failed and failed == len(chunks):
         raise RuntimeError(f"every chunk failed; the last error is in the log")
+    redone, kept, gone = 0, 0, []
+    if not forced:                                     # a line in a language heard nowhere else on the track
+        lines, redone, kept, gone = redo_islands(engine, audio, lines, context, mic)
+        hidden.extend(gone)
+        made += len(gone)
+        if redone or kept:
+            text = island_note(redone, kept, position)
+            lines.append({"t": round(total, 1), "note": text})
+            note(text)
     lines, again = drop_repeated_outros(lines, left_out=hidden)
     made += again
     if made:
@@ -2796,9 +2806,10 @@ def transcribe_lines(src, language=None, track=None, granularity="auto", speaker
         note(text)
     if segments is not None:
         lines = with_notes(label_speakers(lines, segments, label), overlap_notes(segments, label))
-    # The window gets every line again when the labels came at the end, or when outros it was already shown were left out
-    # (a call's track does not: the call sends its merged lines again once both tracks are done).
-    if EVENTS and (segments is not None or (again and position is None)):
+    # The window gets every line again when the labels came at the end, when outros it was already shown were left out,
+    # or when lines it was shown were decoded again (a call's track does not: the call sends its merged lines again once
+    # both tracks are done).
+    if EVENTS and (segments is not None or ((again or redone or kept or gone) and position is None)):
         ev("CLEAR")
         for line in lines:
             ev("LINE", json.dumps(line, ensure_ascii=False))
@@ -3998,22 +4009,38 @@ def looks_mixed(probs):
     return probs[0][1] < SPLIT_CONF or second > SPLIT_SECOND
 
 
+def retry_language(probs, allowed, lang, conf, guess):
+    """The second language decode_unit decodes a unit in, or None (decode once). Not sure (conf under LOW_CONF, not a
+    guess): the runner-up, that is the likeliest other chosen language, or without a list Whisper's own second choice.
+    A language outside the chosen list that won (a guess, UNLISTED_CONF or more) but under UNLISTED_SURE: the likeliest
+    listed language, since Whisper is often that sure of a listed language it heard wrong and of what it makes up on
+    noise (one recording with two listed languages, judged line by line from the text alone: of its 45 unlisted lines
+    between 0.7 and 0.97, 20 were in the wrong language, 2 made up and 6 real, 17 unclear; of the 6 at 0.97 or more, 4
+    were real)."""
+    if not guess and conf < LOW_CONF:
+        if len(allowed) > 1:
+            return runner_up(probs, allowed, lang)
+        return probs[1][0] if not allowed and probs and len(probs) > 1 else None
+    if guess and len(allowed) > 1 and lang not in allowed and conf < UNLISTED_SURE:
+        return best_allowed(probs, allowed)[0]
+    return None
+
+
 def decode_unit(engine, state, allowed, forced):
-    """Language decision and decoding of one analysed unit (a chunk, or a piece of one): (segments, lang, conf, guess)."""
+    """Language decision and decoding of one analysed unit (a chunk, or a piece of one): (segments, lang, conf, guess).
+    When the decision is in doubt (retry_language) the unit is decoded in a second language as well and the decode
+    Whisper found likelier (mean log-probability; the first on a tie) is kept; conf and guess stay those of the first
+    decision, so a line moved from an unlisted language to a listed one keeps its ? tag."""
     if forced:
         lang, conf, guess = forced, 1.0, False
     else:
         lang, conf, guess = choose_language(state.probs, allowed)
     segs = engine.decode(state, lang)
-    if not forced and not guess and conf < LOW_CONF:
-        # Not sure: decode in the runner-up as well (the likeliest other chosen language, or without a list Whisper's own
-        # second choice) and keep what Whisper found likelier.
-        other = runner_up(state.probs, allowed, lang) if len(allowed) > 1 else \
-            (state.probs[1][0] if not allowed and state.probs and len(state.probs) > 1 else None)
-        if other:
-            alt = engine.decode(state, other)
-            if mean_logprob(alt) > mean_logprob(segs):
-                segs, lang = alt, other
+    other = None if forced else retry_language(state.probs, allowed, lang, conf, guess)
+    if other:
+        alt = engine.decode(state, other)
+        if mean_logprob(alt) > mean_logprob(segs):
+            segs, lang = alt, other
     return segs, lang, conf, guess
 
 
@@ -4896,6 +4923,97 @@ def decode_chunk(engine, chunk, a, allowed, forced, speaker, adaptive=False, con
     return new
 
 
+# ---------- a line in a language heard nowhere else on its track ----------
+# Whisper's language guess for a short stretch is often wrong: speech in the meeting's language written as another
+# language (or translated into it), and what it makes up on noise in a language nobody spoke. One user's meetings,
+# judged line by line from the text alone: of 70 lines in a language outside the main ones that neither neighbour had
+# (main languages over the whole recording), 37 were in the wrong language, 5 made up, 2 misheard, 8 real and 18 unclear.
+# Such a line is decoded again in the track's main language.
+ISLAND_MAIN = 0.95    # a track's main languages: the most spoken ones, added until they cover this share of its speech
+ISLAND_PAD_S = 0.25   # a line decoded again is cut out of its track with this much audio either side
+ISLAND_MADE_UP = "a line in a language heard nowhere else on the track, made up in the main language too"
+
+
+def main_languages(lines, share=ISLAND_MAIN):
+    """The main languages of a track's spoken lines, most spoken first: added by speaking time (a line counts at least
+    0.5 s) until they cover `share` of it."""
+    secs = collections.Counter()
+    for line in lines:
+        secs[line["lang"]] += max((line.get("end") or line["t"]) - line["t"], 0.5)
+    total, main = sum(secs.values()), []
+    for lang, _ in secs.most_common():
+        if sum(secs[m] for m in main) >= share * total:
+            break
+        main.append(lang)
+    return main
+
+
+def island_lines(lines, main):
+    """The spoken lines (a track's, in time order) in a language outside `main` that differs from the language of the
+    line before and of the line after: a language heard only there."""
+    out = []
+    for n, line in enumerate(lines):
+        before = lines[n - 1]["lang"] if n else None
+        after = lines[n + 1]["lang"] if n + 1 < len(lines) else None
+        if line["lang"] not in main and line["lang"] != before and line["lang"] != after:
+            out.append(line)
+    return out
+
+
+def redo_islands(engine, audio, lines, context="media", mic=False):
+    """A track's lines with each island line (island_lines, among main_languages) decoded again in the main language
+    Whisper finds likeliest on its audio (the line's time, ISLAND_PAD_S either side): that version stands, and the
+    first decode is kept in the line as `island` ({lang, conf, text}; transcript.json keeps it, no other file shows it).
+    The new words are screened like any line (screen_made_up); conf is the main language's own probability on that
+    audio, so the line is often tagged as a guess. When the main language gives nothing, the line keeps its first
+    decode, tagged as a guess; when all it gives is made up, the line is left out as made up. Nothing is decoded again
+    without an island; a unit that fails keeps its first decode. Returns (lines, redone, kept, made_up)."""
+    spoken = [l for l in lines if "text" in l and l.get("lang")]
+    main = main_languages(spoken)
+    redone, kept, gone = 0, 0, []
+    for line in island_lines(spoken, main) if main else []:
+        a = max(0, int(round((line["t"] - ISLAND_PAD_S) * RATE)))
+        b = min(len(audio), int(round(((line.get("end") or line["t"]) + ISLAND_PAD_S) * RATE)), a + CHUNK_S * RATE)
+        if b <= a:
+            continue
+        pause_for_recording()                          # as between chunks: another process's recording comes first
+        try:
+            state = engine.analyse(audio[a:b], detect=True)
+            lang, conf = best_allowed(state.probs, main)
+            new = screen_made_up(segment_lines(engine.decode(state, lang), a, lang, conf, False, None), b / RATE,
+                                 context, mic)
+        except Exception as e:                         # one failed decode keeps the line as it was
+            print(f"warning: the line at {hms(line['t'])} was not decoded again: {type(e).__name__}: {e}", file=sys.stderr)
+            continue
+        words = [l["text"] for l in new if "text" in l and not l.get("made_up")]
+        line["island"] = {"lang": line["lang"], "conf": line.get("conf"), "text": line["text"]}
+        if words:
+            line.update(lang=lang, conf=conf, text=" ".join(words))
+            line.pop("guess", None)
+            redone += 1
+        elif new:                                      # all the main language gives is made up
+            line["made_up"] = ISLAND_MADE_UP
+            gone.append(line)
+        else:
+            line["guess"] = True
+            kept += 1
+    return [l for l in lines if not l.get("made_up")], redone, kept, gone
+
+
+def island_note(redone, kept, position=None):
+    """The note on the lines redo_islands decoded again (redone) or kept as first decoded (kept)."""
+    where = f" on track {position[0]}" if position else ""
+    parts = []
+    if redone:
+        parts.append(f"{redone} line{'s' if redone != 1 else ''} in a language heard nowhere else{where} "
+                     f"{'was' if redone == 1 else 'were'} decoded again in the main language (the first decode is kept in "
+                     f"transcript.json)")
+    if kept:
+        parts.append(f"{kept} such line{'s' if kept != 1 else ''}{'' if redone else where} gave nothing in the main "
+                     f"language and {'keeps its' if kept == 1 else 'keep their'} first decode, tagged as a guess")
+    return "; ".join(parts)
+
+
 def header_notes(notes):
     """Notes given from outside (--note): at the top of the transcript, or, with a leading [hh:mm:ss], at that time."""
     out = []
@@ -4937,11 +5055,30 @@ def screening_context(src, d):
         return "media"
 
 
+def forced_warning(language):
+    """The note for a job whose spoken languages are exactly one, which is then forced on every chunk (transcribe_lines),
+    else None. Forced, Whisper writes everything in that language: speech in another one garbled or translated, and what
+    it makes up on noise in that language too, tagged with confidence 1.0, so no ? shows it. What appears to be one noisy
+    room recording transcribed twice had 68 % of its lines judged bad with its main language forced, 31 % with none
+    set; an English call forced to English, 9 bad lines of 188."""
+    allowed = parse_languages(language) if isinstance(language, str) or language is None else list(language)
+    if len(allowed) != 1:
+        return None
+    name = WHISPER_NAMES.get(allowed[0], allowed[0]).split("|")[0].capitalize()
+    return (f"One language is set ({name}): every stretch of speech is written in {name}, whatever is really spoken. "
+            f"Speech in another language comes out garbled or translated, and what Whisper makes up on noise comes in "
+            f"{name} too, with no ? to show it. Unless the recording is all in {name}, leave the languages empty or "
+            f"choose every language spoken.")
+
+
 def transcribe(src, d, language=None, track=None, granularity="auto", notes=None, speakers=None, diarizer="sherpa"):
     """The transcript of one file, saved in the data folder d; a run cut short is continued from its checkpoint there.
     speakers ("auto" or a number) labels who spoke."""
     if EVENTS:
         ev("FOLDER", d)
+    warning = forced_warning(language)                 # one language: it is forced, whatever is spoken
+    if warning:
+        note(warning)
     context = screening_context(src, d)                # a recording's audio.wav is its microphone
     lines = in_time_order(header_notes(notes) + transcribe_lines(src, language, track, granularity, checkpoint=d, speakers=speakers,
                                                                  diarizer=diarizer, context=context,
@@ -5150,6 +5287,10 @@ def transcribe_call(mic, system, d, me="You", them="Them", language=None, granul
     and a note, the problem is reported (and appended to `problems`, when given) so the command ends with exit 1."""
     if EVENTS:
         ev("FOLDER", d)
+    warning = forced_warning(language)                 # one language: it is forced, whatever is spoken
+    if warning:
+        note(warning)
+    if EVENTS:
         ev("STAGE", "Transcribing your microphone (track 1 of 2)")
     mine = transcribe_lines(mic, language, None, granularity, position=(1, 2), checkpoint=d, context="recording",
                             mic=True,

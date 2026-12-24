@@ -64,6 +64,9 @@ public enum LanguageRule {
     public static let lowConf = 0.5
     /// mt.py:55 UNLISTED_CONF: a language outside several chosen ones wins a chunk when Whisper is this sure of it.
     public static let unlistedConf = 0.7
+    /// mt.py:56 UNLISTED_SURE: an unlisted language that won under this is checked: the best listed language is decoded
+    /// too and the likelier decode kept (retryLanguage).
+    public static let unlistedSure = 0.95
 
     /// Probabilities from WhisperKit's detectLangauge, which gives log-probabilities: exp of each, best first (a tie
     /// by code, so the order is the same on every run).
@@ -129,12 +132,16 @@ public enum LanguageRule {
         return choose(probs, allowed: allowed)
     }
 
-    /// decode_unit (mt.py:3477-3482): the second language to decode when the first choice is unsure (conf below
-    /// lowConf, not a guess, not forced): the runner-up among several allowed ones, or with none allowed Whisper's own
-    /// second choice. nil: decode once.
+    /// retry_language (mt.py): the second language to decode when the first choice is in doubt (never when forced).
+    /// Unsure (conf below lowConf, not a guess): the runner-up among several allowed ones, or with none allowed
+    /// Whisper's own second choice. An unlisted language that won (a guess) under unlistedSure: the best listed one.
+    /// nil: decode once.
     public static func retryLanguage(_ probs: LanguageProbabilities, allowed: [String], forced: String?,
                                      choice: LanguageChoice) -> String? {
         if let forced, !forced.isEmpty { return nil }
+        if choice.guess && allowed.count > 1 && !allowed.contains(choice.lang) && choice.conf < unlistedSure {
+            return bestAllowed(probs, allowed: allowed)?.lang
+        }
         guard !choice.guess, choice.conf < lowConf else { return nil }
         let other: String?
         if allowed.count > 1 {
@@ -155,8 +162,8 @@ public enum LanguageRule {
         return values.reduce(0, +) / Double(values.count)
     }
 
-    /// decode_unit (mt.py:3470-3486): decide, decode, and when unsure decode the retry language too and keep the
-    /// likelier one (by mean log-probability; the first on a tie). conf and guess stay those of the first choice.
+    /// decode_unit (mt.py): decide, decode, and when in doubt decode the retry language too and keep the likelier one
+    /// (by mean log-probability; the first on a tie). conf and guess stay those of the first choice.
     public static func decodeUnit(_ probs: LanguageProbabilities, allowed: [String], forced: String?,
                                   decode: (String) async throws -> [DecodedSegment]) async rethrows
         -> (segments: [DecodedSegment], choice: LanguageChoice) {

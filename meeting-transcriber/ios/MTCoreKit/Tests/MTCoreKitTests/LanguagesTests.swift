@@ -19,6 +19,7 @@ final class LanguagesTests: XCTestCase {
         XCTAssertEqual(table.unlistedConf, LanguageRule.unlistedConf)
         XCTAssertEqual(core["constants"]["low_conf"].double, LanguageRule.lowConf)
         XCTAssertEqual(core["constants"]["unlisted_conf"].double, LanguageRule.unlistedConf)
+        XCTAssertEqual(core["constants"]["unlisted_sure"].double, LanguageRule.unlistedSure)
     }
 
     func testTranslationFileNameOfEveryLanguageIsInTheVectors() throws {
@@ -60,7 +61,7 @@ final class LanguagesTests: XCTestCase {
 
     func testDecodeUnit() async {
         let vectors = core["decode_unit"].array
-        XCTAssertEqual(vectors.count, 17)
+        XCTAssertEqual(vectors.count, 25)
         for v in vectors {
             let logprob = v["logprob"].object.mapValues { $0.double! }
             var decoded: [String] = []

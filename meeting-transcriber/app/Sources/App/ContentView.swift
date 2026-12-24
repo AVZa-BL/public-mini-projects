@@ -809,7 +809,8 @@ struct ContentView: View {
                     LanguageMenu(names: Languages.spokenAll, selection: $prefs.spoken, none: "Any (recognised automatically)",
                                  isPresented: $flags.showSpokenLanguages, query: $flags.spokenQuery)
                 }
-                Text(spokenHint).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(spokenHint).foregroundStyle(settings.spoken.count == 1 ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Text("Detection granularity")
                     Picker("", selection: $prefs.granularity) {
@@ -858,9 +859,9 @@ struct ContentView: View {
 
     private var spokenHint: String {
         switch settings.spoken.count {
-        case 0: return "None chosen: the language is recognised automatically for every stretch of speech (all ~100 languages), also when the same person changes language part-way: a stretch that sounds mixed is cut finer and each part detected on its own. The speaker label and the language are decided independently. Choose languages only to restrict detection (several) or to force one."
-        case 1: return "One language: it is used for the whole recording, whatever is really spoken."
-        default: return "Each stretch of speech is detected among these \(settings.spoken.count) languages, so the language can change during the meeting. A language that is not chosen still wins a stretch when Whisper is sure of it; the line is then marked with a ? (your cue to choose it). When Whisper is unsure, the likeliest chosen language is used."
+        case 0: return "None chosen: the language is recognised automatically for every stretch of speech (all ~100 languages), also when the same person changes language part-way: a stretch that sounds mixed is cut finer and each part detected on its own. The speaker label and the language are decided independently. A single line in a language heard nowhere else on its track is decoded again in the track's main language at the end (the first result stays in transcript.json). Choose languages only to restrict detection (several) or to force one."
+        case 1: return "One language: every stretch of speech is written in it, whatever is really spoken. Speech in another language comes out garbled or translated, and what Whisper makes up on noise comes in this language too, with no ? to show it. Choose one only when the whole recording is in it; otherwise leave the box empty or choose every language spoken."
+        default: return "Each stretch of speech is detected among these \(settings.spoken.count) languages, so the language can change during the meeting. A language that is not chosen still wins a stretch when Whisper is sure of it; the line is then marked with a ? (your cue to choose it). Below 95 % sure, the stretch is also decoded in the likeliest chosen language and the likelier result kept. When Whisper is unsure, the likeliest chosen language is used. A single line in a language heard nowhere else on its track is decoded again in the track's main language at the end (the first result stays in transcript.json)."
         }
     }
 
