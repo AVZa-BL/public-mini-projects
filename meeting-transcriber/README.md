@@ -1030,6 +1030,30 @@ translates, or `MT_TRANSLATOR=gemma`) uses Google's TranslateGemma 12B instead o
   restrictions are Google's Gemma Prohibited Use Policy ([THIRD-PARTY.md](THIRD-PARTY.md)). A translation made by one model is
   reused at the end only by the same model: switching models translates again.
 
+### Lines kept in the original (every translator, since 1.21.0)
+
+Two guards keep text that is not a translation out of the translation files, with Claude, NLLB, Hy-MT3 and TranslateGemma alike:
+
+- **Too few letters.** A line with fewer than 2 letters (`'`, `%`, `T`, `Я`, `O!`, `50`, a lone accent mark) is never sent to
+  a translator and stays as it is. One Chinese, Japanese or Korean character counts as 2.5 letters, so a one-character word
+  such as `好` is still translated. Such lines were the source of 8 of the 9 chat replies found in the translations of one
+  user's meetings. A real one-letter line (the Russian `Я`, "I") therefore stays untranslated.
+- **A chat reply instead of a translation.** A reply that starts like a chatbot's ("Please provide the text…", "It seems you…",
+  "I'm sorry, but I…", the German "Bitte geben Sie …", "Es tut mir leid") and is at least twice as long as its source plus 20
+  letters (a Chinese, Japanese or Korean character counting 2.5 here too) is not taken; the source line is kept there instead. Since 1.15.2 this covered English replies from Hy-MT3 and
+  TranslateGemma; since 1.21.0 it also knows these starts in German, Russian, Ukrainian, French, Spanish, Italian,
+  Portuguese and Romanian, and it checks Claude's lines too. The English starts and the German "Bitte geben Sie" were seen in
+  those meetings; the other languages' starts are the usual phrasings of such models and were **not** seen there. A real
+  line that starts the same way ("I'm sorry, but I can't come tomorrow.") is kept because it is not much longer than its
+  source.
+
+The note at the end of each translation says how many lines each guard kept, for example
+`Translated 120 line(s) into English with Hy-MT3; 3 with fewer than 2 letters kept as they are` and
+`1 line came back from Hy-MT3 as a reply instead of a translation into English ("Please provide the text…"): it was kept in
+the original`. During a live recording a reply is written to the log as it happens; the final pass reuses the lines the
+live translation already handled and counts them as translated live. The file layouts do not change. The iPhone and Android apps translate with Apple Translation and
+ML Kit, which are translation models rather than chat models, and are not changed.
+
 ## Limits (honest)
 
 - **Who spoke** is a guess from the voices: alike voices (the same person on two devices, two similar speakers) can be merged or
@@ -1128,7 +1152,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.20.0.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.21.0.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1161,6 +1185,9 @@ that everything is then written in it.
 1.20.0 greys and marks a line Whisper may have made up instead of leaving it out (see *A line Whisper may have made up is greyed
 and marked*): signs weighing 3 or more make it doubtful, shown in the window, in every text file (`[doubtful: signs]`) and in
 `transcript.json`; the phone apps do the same with the signs found in the text and times.
+1.21.0 keeps two kinds of line in the original in every translation (see *Lines kept in the original*): a line with fewer than
+2 letters is no longer sent to a translator, and a chat reply instead of a translation is recognised in nine languages and from
+Claude too; the note at the end counts both.
 
 ## Tests
 

@@ -3861,6 +3861,8 @@ class LiveTranslator:
             text, cut = value if TRANSLATOR == "hy" else (value, False)
             if cut:
                 print("1 line(s) ran to the token limit and may be cut short or repeat", file=sys.stderr)
+            if job.stats.get("replies"):
+                print(reply_note(1, llm_label(), job.target), file=sys.stderr)
             texts, by = [text], llm_repo()
         else:
             texts, by = value, NLLB if job.kind == "nllb" else "claude"
@@ -6165,8 +6167,11 @@ def hy_steps(src, text, tgt, model, tok, stats=None, decoding=None):
     one-shot path, which is this generator run to its end. stats, when a dict, gets in_tok, out_tok and finish."""
     from mlx_lm import stream_generate
 
+    if untranslatable(text):                         # never sent (the final pass keeps such a line before it gets here)
+        _count(stats, "bare")
+        return text, False
     decoding = decoding if decoding is not None else _hy_decoding()
-    done, short = [], False
+    done, short, replied = [], False, False
     for p in _pieces(text, HY_PIECE):
         ids = tok.apply_chat_template([{"role": "user", "content": hy_prompt(p, tgt)}], add_generation_prompt=True)
         budget = hy_budget(len(tok.encode(p, add_special_tokens=False)), tgt)
@@ -6182,23 +6187,86 @@ def hy_steps(src, text, tgt, model, tok, stats=None, decoding=None):
         short = short or finish == "length"
         if stats is not None:
             stats["finish"] = "length" if short else "stop"
-        done.append(not_a_reply(reply.split("<|eos|>")[0].strip(), p) or p)
+        reply = reply.split("<|eos|>")[0].strip()
+        kept = not_a_reply(reply, p)
+        replied = replied or bool(reply and not kept)
+        done.append(kept or p)
+    if replied:                                      # counted by text (a line), not by piece
+        _count(stats, "replies")
     return ("" if tgt in HY_NO_SPACES else " ").join(done), short
 
 
-# What TranslateGemma or Hy-MT3 writes instead of a translation when the source is noise ("fi fi fi", a mixed-script
-# string): "It seems you're encountering a technical issue…", "Please provide the Romanian text…" (seen in meetings).
-CHAT_REPLY = re.compile(r"^\W*(it seems (?:like )?(?:you|there|the (?:text|input|message))|please provide (?:the|a|me)\b|"
-                        r"could you (?:please )?provide\b|i(?:'m| am) sorry,? but (?:i|the|it|there)\b|as an ai\b|"
-                        r"i (?:cannot|can't|can not|am unable to|'m unable to) (?:translate|help|provide)\b|"
-                        r"(?:the|this) (?:text|input) (?:you provided|appears|seems)\b)", re.I)
+# What a translation model writes instead of a translation when the source is noise ("fi fi fi", a mixed-script
+# string, a lone letter or symbol): a request for the text, an apology, a refusal. In one user's meetings TranslateGemma
+# and Hy-MT3 wrote "It seems you're encountering a technical issue…" and "Please provide the Romanian text…", in English
+# or in the target language (German "Bitte geben Sie …"), and Claude once refused a line. The phrasings of the other
+# languages here are the usual ones of such models, not seen in those meetings (1.21.0). Only the start of a reply counts
+# (after any punctuation), and not_a_reply also asks for a reply much longer than its source.
+CHAT_REPLY_STARTS = {
+    "en": (r"it (?:seems|looks|appears) (?:like |that )?(?:you|there|the (?:text|input|message))",
+           r"please (?:provide|share|send|enter|paste|type|give)\b", r"could you (?:please )?(?:provide|share)\b",
+           r"i(?:['’]m| am) sorry\b", r"sorry,? (?:but )?i\b", r"unfortunately,? (?:i|the (?:text|input))\b", r"as an ai\b",
+           r"i (?:cannot|can['’]t|can not|am unable to|['’]m unable to) (?:translate|help|provide)\b",
+           r"(?:the|this) (?:text|input) (?:you provided|appears|seems)\b"),
+    "de": (r"bitte (?:geben|stellen|senden|schicken|teilen|nennen|übermitteln) sie\b", r"könnten sie (?:bitte |mir )*(?:den|einen|mehr)\b",
+           r"es tut mir leid\b", r"entschuldigung,? (?:aber|ich)\b", r"leider (?:kann ich|ist (?:der|dieser) text|verstehe ich)\b",
+           r"es (?:scheint|sieht so aus),? (?:als|dass|wie)\b", r"ich kann (?:\w+ ){0,3}nicht (?:übersetzen|helfen)\b",
+           r"als (?:ki|künstliche intelligenz|sprachmodell)\b", r"der (?:von ihnen )?(?:bereitgestellte|angegebene|eingegebene) text\b"),
+    "ru": (r"пожалуйста,? (?:предоставьте|укажите|пришлите|отправьте|введите|дайте|уточните)\b", r"не могли бы вы\b",
+           r"извините,? (?:но|я)\b", r"(?:мне )?жаль,? но\b", r"к сожалению,? (?:я|текст|предоставленный|вы)\b",
+           r"похоже,? (?:что )?(?:вы|текст|сообщение|ввод)\b", r"я не (?:могу|в состоянии) (?:перевести|помочь)\b",
+           r"как (?:ии|искусственный интеллект|языковая модель)\b", r"(?:предоставленный|данный|ваш) текст (?:не|кажется|похож)\b"),
+    "uk": (r"будь ласка,? (?:надайте|вкажіть|надішліть|введіть|уточніть)\b", r"чи не могли б ви\b", r"вибачте,? (?:але|я)\b",
+           r"на жаль,? (?:я|текст|ви)\b", r"схоже,? (?:що )?(?:ви|текст)\b", r"я не можу (?:перекласти|допомогти)\b"),
+    "fr": (r"veuillez (?:me )?(?:fournir|indiquer|préciser|envoyer|saisir|communiquer)\b",
+           r"pourriez-vous (?:me )?(?:fournir|donner|préciser|indiquer)\b", r"(?:je suis )?désolée?,? (?:mais|je)\b",
+           r"il semble que (?:vous|le texte|votre)\b", r"je ne (?:peux|suis) pas (?:traduire|vous aider|en mesure)\b",
+           r"en tant qu(?:e |['’])(?:ia|intelligence artificielle|modèle)\b", r"le texte (?:que vous avez fourni|fourni|semble)\b"),
+    "es": (r"por favor,? (?:proporciona|proporcione|indica|indique|envía|envíe|comparte|comparta|introduce|introduzca)\b",
+           r"podrías? (?:proporcionar(?:me)?|darme|indicar(?:me)?)\b", r"lo siento,? (?:pero|no)\b",
+           r"parece que (?:usted|tú|el texto|no hay)\b", r"no puedo (?:traducir|ayudar)\b",
+           r"como (?:una )?(?:ia|inteligencia artificial|modelo de lenguaje)\b", r"el texto (?:proporcionado|que (?:has|ha) proporcionado)\b"),
+    "it": (r"per favore,? (?:fornisci|fornisca|indica|indichi|invia|inserisci)\b", r"potresti (?:fornire|fornirmi|darmi|indicare)\b",
+           r"mi dispiace,? (?:ma|non)\b", r"sembra che (?:tu|lei|il testo)\b", r"non posso (?:tradurre|aiutare)\b",
+           r"come (?:un['’] ?)?(?:ia|intelligenza artificiale)\b"),
+    "pt": (r"por favor,? (?:forneça|forneca|envie|indique|informe|compartilhe|partilhe)\b", r"poderia (?:me )?(?:fornecer|indicar|enviar)\b",
+           r"desculpe,? (?:mas|não)\b", r"lamento,? mas\b", r"parece que (?:você|o texto)\b", r"não (?:posso|consigo) traduzir\b",
+           r"como (?:uma )?(?:ia|inteligência artificial)\b"),
+    "ro": (r"vă rog(?: să)? (?:furniza[țţt]i|oferi[țţt]i|trimite[țţt]i|introduce[țţt]i|preciza[țţt]i)\b", r"(?:îmi|ne) pare rău\b",
+           r"se pare că (?:a[țţt]i|textul|nu)\b", r"nu pot (?:traduce|ajuta)\b"),
+}
+CHAT_REPLY = re.compile(r"^\W*(?:" + "|".join(p for starts in CHAT_REPLY_STARTS.values() for p in starts) + ")", re.I)
+# A line with fewer than TR_MIN_LETTERS letters (_letters: Han, kana and Hangul count 2.5, so a one-character Chinese word
+# is sent) is never sent to a translator and stays as it is (1.21.0): of the 9 chat replies and refusals in those
+# meetings, 8 answered such a source line ("'", "%", "T", a lone combining mark). A real one-letter line ("Я", "O!")
+# stays untranslated too; a line of digits reads the same in the translation.
+TR_MIN_LETTERS = 2
+
+
+def untranslatable(text):
+    """Whether a line is kept as it is and never sent to a translator: fewer than TR_MIN_LETTERS letters (_letters)."""
+    return _letters(text) < TR_MIN_LETTERS
+
+
+def _count(stats, key):
+    """One more `key` in a translator's stats dict, when the caller gave one."""
+    if stats is not None:
+        stats[key] = stats.get(key, 0) + 1
+
+
+def reply_note(count, model, target):
+    """The note on the lines a translator answered with a chat reply (not_a_reply): they are kept in the original."""
+    one = count == 1
+    return (f"{count} line{'' if one else 's'} came back from {model} as a reply instead of a translation into {target} "
+            f"(\"Please provide the text…\"): {'it was' if one else 'they were'} kept in the original")
 
 
 def not_a_reply(reply, source):
     """The model's reply for one piece, or "" when it is a chat answer instead of a translation (CHAT_REPLY, and at least
     twice as long as the source and 20 letters more: a real "I'm sorry, but I can't come" stays). The caller then keeps
-    the source, as for an empty reply."""
-    n = lambda t: sum(ch.isalpha() for ch in t)
+    the source, as for an empty reply. Letters as _letters counts them (1.21.0): a Han, kana or Hangul character counts
+    2.5, so the English translation of a long Chinese line that starts "I'm sorry" is not taken for a reply."""
+    n = _letters
     if CHAT_REPLY.match(reply) and not CHAT_REPLY.match(source) and n(reply) >= 2 * n(source) + 20:
         return ""
     return reply
@@ -6248,7 +6316,10 @@ def gemma_steps(src, text, tgt, model, tok, stats=None):
     stream_generate's pieces joined are what mlx-lm 0.29.1's generate() returns (its body is that concatenation)."""
     from mlx_lm import stream_generate
 
-    done = []
+    if untranslatable(text):                         # never sent (the final pass keeps such a line before it gets here)
+        _count(stats, "bare")
+        return text
+    done, replied = [], False
     for p in _pieces(text, GEMMA_PIECE):
         msgs = [{"role": "user", "content": [{"type": "text", "source_lang_code": src, "target_lang_code": tgt, "text": p}]}]
         ids = tok.apply_chat_template(msgs, add_generation_prompt=True)
@@ -6263,7 +6334,12 @@ def gemma_steps(src, text, tgt, model, tok, stats=None):
             yield
         if stats is not None:
             stats["finish"] = "length" if finish == "length" else "stop"
-        done.append(not_a_reply(reply.split("<end_of_turn>")[0].strip(), p) or p)
+        reply = reply.split("<end_of_turn>")[0].strip()
+        kept = not_a_reply(reply, p)
+        replied = replied or bool(reply and not kept)
+        done.append(kept or p)
+    if replied:                                      # counted by text (a line), not by piece
+        _count(stats, "replies")
     return ("" if tgt.split("-")[0] in ("zh", "ja", "th") else " ").join(done)
 
 
@@ -6454,11 +6530,15 @@ def translate_offline(doc, target, source=None, checkpoint=None, live=None, done
     out = [l.get("text") for l in lines]         # a note line has no text and stays None
     parts = {}                                   # line index -> translated sentences
     groups, unknown, untagged = {}, 0, 0         # source language -> [(line index, sentence number, sentence)]
+    bare = 0
     for i, l in enumerate(lines):
         if "text" not in l:
             continue
         if i in live:
             out[i] = live[i]
+            continue
+        if untranslatable(l["text"]):                # never sent: kept as it is
+            bare += 1
             continue
         src = nllb_code(l.get("lang") or source)
         if not src:
@@ -6523,9 +6603,11 @@ def translate_offline(doc, target, source=None, checkpoint=None, live=None, done
     for i, pieces in parts.items():
         out[i] = ("" if tgt in NO_SPACES else " ").join(p if p is not None else "" for p in pieces)
     translated = len(parts)
-    same = sum(1 for i, l in enumerate(lines) if "text" in l and i not in live and nllb_code(l.get("lang") or source) == tgt)
+    same = sum(1 for i, l in enumerate(lines) if "text" in l and i not in live and not untranslatable(l["text"])
+               and nllb_code(l.get("lang") or source) == tgt)
     note(f"Translated {translated} line(s) into {target}" + (f"; {len(live)} {done_label}" if live else "")
          + (f"; {same} already in {target}" if same else "")
+         + (f"; {bare} with fewer than {TR_MIN_LETTERS} letters kept as they are" if bare else "")
          + (f"; {unknown} of unknown language kept as they are" + (" (give the language with --from)" if untagged and not source else
                                                                    " (a language the offline model does not have)" if not untagged else "") if unknown else "")
          + (f"; {len(short)} came back much shorter than the original and may be incomplete" if short else ""))
@@ -6550,12 +6632,24 @@ def split_long(piece, tok, limit=200):
     return split_long(" ".join(words[:half]), tok, limit) + split_long(" ".join(words[half:]), tok, limit)
 
 
-def claude_translate(client, target, texts):
+def claude_translate(client, target, texts, stats=None):
     """One request to Claude for a list of texts: ({n: translation}, complete); a text that did not come back is missing
-    from the dict (the caller keeps the original and says so)."""
+    from the dict (the caller keeps the original and says so). A text with too few letters (untranslatable) is not sent
+    and comes back as it is; a chat reply instead of a translation (not_a_reply) gives the original back. stats, when a
+    dict, counts both ("bare", "replies")."""
     import anthropic
 
-    body = "\n".join(f"{n}|{t}" for n, t in enumerate(texts))
+    got = {}
+    sent = []                                        # the texts sent, as (index in texts, text)
+    for n, t in enumerate(texts):
+        if untranslatable(t):
+            got[str(n)] = t
+            _count(stats, "bare")
+        else:
+            sent.append((n, t))
+    if not sent:
+        return got, True
+    body = "\n".join(f"{k}|{t}" for k, (_, t) in enumerate(sent))
     try:
         msg = client.messages.create(
             model=CLAUDE, max_tokens=16000,
@@ -6571,10 +6665,18 @@ def claude_translate(client, target, texts):
     # The reply is a list of blocks, and the first is not always the text: a model that thinks (Sonnet 5.5, the default,
     # decides for itself when to) puts a thinking block first, which has no `text`. The lines are in the text blocks.
     reply = "".join(b.text for b in msg.content if b.type == "text")
-    got = dict(re.findall(r"^(\d+)\|(.*)$", reply, re.M))
+    back = dict(re.findall(r"^(\d+)\|(.*)$", reply, re.M))
     cut_off = msg.stop_reason in ("max_tokens", "refusal")
-    if cut_off and got:                              # stopped early (the token limit, a refusal): the last line may be cut
-        got.pop(max(got, key=int))
+    if cut_off and back:                             # stopped early (the token limit, a refusal): the last line may be cut
+        back.pop(max(back, key=int))
+    for k, (n, t) in enumerate(sent):
+        if str(k) not in back:
+            continue
+        text = back[str(k)]
+        if text and not not_a_reply(text, t):        # a chat reply: the original stays
+            _count(stats, "replies")
+            text = t
+        got[str(n)] = text
     return got, not cut_off and all(str(n) in got for n in range(len(texts)))
 
 
@@ -6660,8 +6762,13 @@ def translate_llm_doc(doc, target, source=None, checkpoint=None, live=None):
             except Exception:
                 pass                                  # a record cut short by the crash
     done, todo, same, reused = dict(live), [], 0, 0
+    bare = replies = 0
     for i, l in enumerate(lines):
         if "text" not in l or i in done:
+            continue
+        if untranslatable(l["text"]):
+            done[i] = l["text"]                       # never sent: kept as it is
+            bare += 1
             continue
         pair = llm_pair(l.get("lang"), target, source)
         if not pair:
@@ -6700,6 +6807,7 @@ def translate_llm_doc(doc, target, source=None, checkpoint=None, live=None):
             texts, n = llm_translate([(src, lines[i]["text"])], tgt, keep_engine=True, stats=stats)
             took = time.monotonic() - t0
             done[i], cut = texts[0], cut + n
+            replies += bool(stats.get("replies"))
             if handle:
                 handle.write(json.dumps({"i": i, "text": done[i]}, ensure_ascii=False) + "\n")
                 handle.flush()
@@ -6717,16 +6825,19 @@ def translate_llm_doc(doc, target, source=None, checkpoint=None, live=None):
     rest = spoken - len(done)
     business = business_use()
     names = languages_named([l for i, l in enumerate(lines) if "text" in l and i not in done], source) if rest and business else ""
-    if rest and not (todo or reused or live or same):  # not "Translated 0 line(s) … with Hy-MT3"
+    if rest and not (todo or reused or live or same or bare):  # not "Translated 0 line(s) … with Hy-MT3"
         note(f"None of the {rest} line(s) is in one of {llm_label()}'s languages ({names}): they are kept in the original, "
              "as NLLB-200 is not used in business use" if business else
              f"None of the {rest} line(s) is in one of {llm_label()}'s languages: NLLB translates them into {target}")
     else:
         note(f"Translated {len(todo) + reused} line(s) into {target} with {llm_label()}"
              + (f"; {len(live)} translated live" if live else "") + (f"; {same} already in {target}" if same else "")
+             + (f"; {bare} with fewer than {TR_MIN_LETTERS} letters kept as they are" if bare else "")
              + ((f"; {rest} line(s) in a language {llm_outside()} ({names}) are kept in the original: NLLB-200 is not "
                  "used in business use" if business else f"; {rest} in a language {llm_outside()} go to NLLB") if rest else "")
              + (f"; {cut} line(s) ran to the token limit and may be cut short or repeat" if cut else ""))
+    if replies:
+        note(reply_note(replies, llm_label(), target))
     if not rest or business:                          # business use: the lines NLLB would take stay in the original
         return [done.get(i, l.get("text")) for i, l in enumerate(lines)]
     let_llm_go()                                      # room for NLLB; also a model the live worker handed on and nobody used
@@ -6764,7 +6875,7 @@ def translate(doc, target, offline=False, source=None, checkpoint=None):
         return out
     import anthropic
 
-    client, complete = anthropic.Anthropic(), True
+    client, complete, stats = anthropic.Anthropic(), True, {}
     out = [None] * len(doc["lines"])
     for i, text in done.items():
         out[i] = text
@@ -6773,7 +6884,7 @@ def translate(doc, target, offline=False, source=None, checkpoint=None):
         batch = spoken[start:start + BATCH]
         if EVENTS:
             ev("PROG", start // BATCH + 1, (len(spoken) + BATCH - 1) // BATCH)
-        got, whole = claude_translate(client, target, [l["text"] for _, l in batch])
+        got, whole = claude_translate(client, target, [l["text"] for _, l in batch], stats)
         if not whole:
             complete = False
             missing = sum(1 for n in range(len(batch)) if str(n) not in got)
@@ -6783,6 +6894,10 @@ def translate(doc, target, offline=False, source=None, checkpoint=None):
             out[i] = got.get(str(n), l["text"])
     if done:
         note(f"{len(done)} line(s) were translated into {target} live and are reused")
+    if stats.get("bare"):
+        note(f"{stats['bare']} line(s) with fewer than {TR_MIN_LETTERS} letters were kept as they are, not sent to Claude")
+    if stats.get("replies"):
+        note(reply_note(stats["replies"], "Claude", target))
     if complete:
         doc["translations"][key] = out
     return out
@@ -6798,6 +6913,8 @@ def nllb_steps(items, tgt, translator, tok):
     """nllb_translate as a generator that yields after each batch of 16 (the live worker's unit on a CPU engine)."""
     jobs, shape = [], {}                             # (item, sentence, piece, source, text); (item, sentence) -> pieces
     for k, (src, text) in enumerate(items):
+        if untranslatable(text):                     # never sent: it comes back as it is
+            continue
         for n, sentence in enumerate(sentences(text)):
             cut = split_long(sentence, tok)
             shape[(k, n)] = len(cut)
@@ -6817,6 +6934,9 @@ def nllb_steps(items, tgt, translator, tok):
     joiner = "" if tgt in NO_SPACES else " "
     out = []
     for k, (src, text) in enumerate(items):
+        if untranslatable(text):
+            out.append(text)
+            continue
         count = sum(1 for (kk, _) in shape if kk == k)
         out.append(joiner.join(joiner.join(results[(k, n, p)] for p in range(shape[(k, n)])) for n in range(count)))
     return out
@@ -6832,8 +6952,9 @@ def _nllb_text_steps(lines, target, source=None, model=None):
     loaded already (the live worker's), else it is loaded here."""
     tgt = nllb_code(target)
     sources = [nllb_code(l.get("lang") or source) for l in lines]
-    todo = [(i, src) for i, src in enumerate(sources) if src and src != tgt]
-    out = [l["text"] if src == tgt else None for l, src in zip(lines, sources)]
+    bare = [untranslatable(l["text"]) for l in lines]   # never sent: kept as they are
+    todo = [(i, src) for i, src in enumerate(sources) if src and src != tgt and not bare[i]]
+    out = [l["text"] if src == tgt or b else None for l, src, b in zip(lines, sources, bare)]
     if todo:
         translator, tok = model or get_nllb(keep_engine=True)
         texts = yield from nllb_steps([(src, lines[i]["text"]) for i, src in todo], tgt, translator, tok)
@@ -6856,18 +6977,23 @@ def translate_texts(lines, target, offline=False, source=None):
         todo, rest = [], []
         for i, l in enumerate(lines):
             pair = llm_pair(l.get("lang"), target, source)
-            if not pair:
+            if untranslatable(l["text"]):
+                out[i] = l["text"]                   # never sent: kept as it is
+            elif not pair:
                 rest.append(i)
             elif same_language(*pair):
                 out[i] = l["text"]
             else:
                 todo.append((i, pair))
+        stats = {}
         texts, cut = llm_translate([(src, lines[i]["text"]) for i, (src, _) in todo], llm_code(target),
-                                   keep_engine=True) if todo else ([], 0)
+                                   keep_engine=True, stats=stats) if todo else ([], 0)
         for (i, _), text in zip(todo, texts):
             out[i] = text
         if cut:
             print(f"{cut} line(s) ran to the token limit and may be cut short or repeat", file=sys.stderr)
+        if stats.get("replies"):
+            print(reply_note(stats["replies"], llm_label(), target), file=sys.stderr)
         if rest and not _NLLB_FAILED and not business_use():   # the lines outside the model's languages: NLLB, beside it
             try:
                 for i, text in zip(rest, _nllb_texts([lines[i] for i in rest], target, source)):
@@ -6881,7 +7007,10 @@ def translate_texts(lines, target, offline=False, source=None):
         return _nllb_texts(lines, target, source)
     import anthropic
 
-    got, _ = claude_translate(anthropic.Anthropic(), target, [l["text"] for l in lines])
+    stats = {}
+    got, _ = claude_translate(anthropic.Anthropic(), target, [l["text"] for l in lines], stats)
+    if stats.get("replies"):
+        print(reply_note(stats["replies"], "Claude", target), file=sys.stderr)
     return [got.get(str(n)) for n in range(len(lines))]
 
 
