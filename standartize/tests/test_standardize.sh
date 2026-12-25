@@ -116,7 +116,7 @@ check "legacy 1080p temp file cleaned up"     [ ! -e "$SRC/leftover.__std1080tmp
 check "CSV: 4 CONVERTED rows"                 [ "$(grep -c ',CONVERTED,' "$CSV")" = 4 ]
 check "CSV: FAILED_UNREADABLE row"            csv_has "$CSV" "FAILED_UNREADABLE"
 check "CSV: SKIPPED_COMPLIANT row"            csv_has "$CSV" "SKIPPED_COMPLIANT"
-check "progress bar was printed"              grep -q "file ETA" "$WORK/out.txt"
+check "progress line was printed"             grep -q "\] .*%.* ETA [0-9]" "$WORK/out.txt"
 check "relative paths shown (glob-safe)"      grep -q "\] sub dir/a1080.mkv" "$WORK/out.txt"
 check "lock released after run"               [ ! -d "$LOGS/.standardize.lock" ]
 
@@ -168,7 +168,8 @@ rm -f "$V2/other.mp4"
 # ---------------------------------------------------------------------------
 echo "== 5. --keep-originals"
 V3="$WORK/v3"; mkdir -p "$V3"; cp "$WORK/full.mp4" "$V3/clip.mp4"; cp "$SRC/compliant.mp4" "$V3/other.mkv" 2>/dev/null
-run --yes --keep-originals "$V3" "$LOGS"
+run --yes --jobs 1 --keep-originals "$V3" "$LOGS"
+check "one video: progress line with file ETA" grep -q "file ETA" "$WORK/out.txt"
 check "original mp4 kept"                     [ -e "$V3/clip.mp4" ] && [ "$(props "$V3/clip.mp4" | cut -d, -f2)" = 1920 ]
 check "standard copy created"                 is_std "$V3/clip_720p30.mp4"
 run --yes --keep-originals "$V3" "$LOGS"
@@ -234,7 +235,7 @@ check "PROG events"                           ev "PROG"
 check "RESULT CONVERTED"                      grep -q $'^@@RESULT\t1\tCONVERTED\t' "$WORK/out.txt"
 check "SUMMARY event"                         ev "SUMMARY"
 check "DONE complete"                         grep -q $'^@@DONE\tcomplete\t' "$WORK/out.txt"
-check "no terminal progress bar in event mode" not_grep "file ETA" "$WORK/out.txt"
+check "no terminal progress bar in event mode" not_grep " ETA [0-9]" "$WORK/out.txt"
 STD_EVENTS=1 run --yes "$V7" "$LOGS"
 check "DONE nothing on re-run"                grep -q $'^@@DONE\tnothing' "$WORK/out.txt"
 run --yes "$V7" "$LOGS"
