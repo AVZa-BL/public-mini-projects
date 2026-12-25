@@ -68,3 +68,21 @@ jobs:
           cmp "$APP/Contents/Resources/Standardize-720p30-macOS-v1.sh" standartize/Standardize-720p30-macOS-v1.sh
           lipo -archs "$APP/Contents/MacOS/"*
           codesign --verify --deep --strict "$APP"
+
+      # The Linux job has neither the system bash 3.2 nor the hardware encoder.
+      - name: Install ffmpeg
+        run: brew install ffmpeg
+
+      - name: Preview on macOS (bundled script, system bash, app environment)
+        run: |
+          SCRIPT="$PWD/standartize/app/build/Video Standardizer.app/Contents/Resources/Standardize-720p30-macOS-v1.sh"
+          V="$RUNNER_TEMP/videos"; mkdir -p "$V/sub dir" "$RUNNER_TEMP/logs"
+          gen() { ffmpeg -nostdin -v error -y -f lavfi -i "$1" -f lavfi -i "sine=f=440" -t "$2" -c:v libx264 -preset veryfast -b:v "$3" -pix_fmt yuv420p -c:a aac "$4"; }
+          gen "testsrc2=s=640x360:r=30" 6 800k "$V/small.mp4"
+          gen "mandelbrot=s=1280x720:r=25" 60 4000k "$V/sub dir/ünï big.mkv"
+          preview() { env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin STD_EVENTS=1 /bin/bash "$SCRIPT" --yes --encoder vt "$@" "$V" "$RUNNER_TEMP/logs"; }
+          preview --dry-run | tee "$RUNNER_TEMP/preview.txt"
+          [ "$(grep -c '^@@EXAMPLE' "$RUNNER_TEMP/preview.txt")" = 2 ]
+          # both rows must come from test encodes, not from the bitrate fallback
+          [ "$(grep '^@@EXAMPLE' "$RUNNER_TEMP/preview.txt" | cut -f7 | tr '\n' ' ')" = "whole sample " ]
+          preview | grep '^@@RESULT'      # real sizes, to compare with the estimates

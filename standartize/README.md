@@ -232,6 +232,9 @@ cd ~/Projects/public-mini-projects/standartize/app
 open ~/Applications/"Video Standardizer.app"
 ```
 
+If the app was open while you installed, quit it (⌘Q) and open it again: `open` only brings the running old copy to
+the front. The window shows the version and commit it was built from, under the settings summary.
+
 `./build_app.sh` without `--arch` builds a universal (Apple silicon + Intel)
 app; `--zip` also writes a zip you can copy to another Mac. The app is signed
 ad hoc, so on another Mac the first launch needs right-click → **Open**.
