@@ -127,6 +127,9 @@ assert_absent "$VOLUMES/target2/34/extra.txt"
 assert_absent "$VOLUMES/target1/34/._volatile.mp4"
 assert_absent "$VOLUMES/target1/34/._old.mp4"
 assert_absent "$VOLUMES/target2/34/.DS_Store"
+if grep -q 'DRY RUN' "$CASE/output.log"; then
+  echo "FAIL: a real run was labelled as a dry run"; exit 1
+fi
 pass=$((pass + 1)); echo "ok $pass - both targets and exact deletion"
 
 new_case apple_metadata_excluded
