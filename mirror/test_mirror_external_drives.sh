@@ -41,6 +41,8 @@ run_mirror() {
     "$@" "$SCRIPT" > "$CASE/output.log" 2>&1
 }
 
+# Alive and not a zombie: kill -0 also succeeds for an exited process that nobody has reaped yet.
+still_running() { case "$(ps -o stat= -p "$1" 2>/dev/null)" in ''|*Z*) return 1 ;; esac; }
 assert_file() { [ -f "$1" ] || { echo "FAIL: expected file $1"; exit 1; }; }
 assert_absent() { [ ! -e "$1" ] || { echo "FAIL: expected absent $1"; exit 1; }; }
 
@@ -1290,7 +1292,7 @@ kill -TERM "$(cat "$CASE/lock/pid")"
 if wait "$runner"; then echo "FAIL: a stopped run must not succeed"; exit 1; fi
 [ $((SECONDS - stopped_at)) -lt 10 ] || { echo "FAIL: stopping waited for the copies to finish"; exit 1; }
 while read -r hung; do
-  if kill -0 "$hung" 2>/dev/null; then echo "FAIL: rsync $hung is still running after stop"; exit 1; fi
+  if still_running "$hung"; then echo "FAIL: rsync $hung is still running after stop"; exit 1; fi
 done < "$CASE/hang-pids"
 assert_absent "$CASE/lock"
 pass=$((pass + 1)); echo "ok $pass - stopping ends every copy and releases the lock"
@@ -1328,7 +1330,7 @@ wait "$runner" || true
 sleep 0.3
 [ -s "$CASE/late-pids" ] || { echo "FAIL: the late child never started, so the test proves nothing"; exit 1; }
 while read -r late; do
-  if kill -0 "$late" 2>/dev/null; then kill "$late"; echo "FAIL: a process started during the stop is still running"; exit 1; fi
+  if still_running "$late"; then kill "$late"; echo "FAIL: a process started during the stop is still running"; exit 1; fi
 done < "$CASE/late-pids"
 pass=$((pass + 1)); echo "ok $pass - a process started while stopping does not outlive the run"
 
@@ -1352,7 +1354,7 @@ kill -TERM "$script_pid"; sleep 0.02; kill -TERM "$script_pid" 2>/dev/null || tr
 wait "$runner" || true
 sleep 0.3
 while read -r hung; do
-  if kill -0 "$hung" 2>/dev/null; then kill "$hung"; echo "FAIL: rsync $hung is still running after two stops"; exit 1; fi
+  if still_running "$hung"; then kill "$hung"; echo "FAIL: rsync $hung is still running after two stops"; exit 1; fi
 done < "$CASE/hang-pids"
 assert_absent "$CASE/lock"
 pass=$((pass + 1)); echo "ok $pass - a second stop does not interrupt the clean-up"
