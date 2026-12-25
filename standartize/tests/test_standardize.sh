@@ -260,6 +260,37 @@ check "CSV notes the capped bitrate"          grep -q "bitrate capped at source"
 check "mode line shows no_grow=1"             grep -q "no_grow=1" "$WORK/out.txt"
 
 # ---------------------------------------------------------------------------
+echo "== 12. example videos at size percentiles (dry run)"
+V9="$WORK/v9"; mkdir -p "$V9/sub dir"
+gen "$V9/a.mkv"         320x180  30 2  libx264
+gen "$V9/sub dir/b.mkv" 640x360  30 4  libx264
+gen "$V9/c.mkv"         1280x720 25 45 libx264
+cp "$SRC/compliant.mp4" "$V9/done.mp4"                       # already standard: not an example
+BEFORE="$(snapshot "$V9")"
+STD_EVENTS=1 TMPDIR="$WORK" run --dry-run --encoder x264 "$V9" "$LOGS"
+grep $'^@@EXAMPLE' "$WORK/out.txt" > "$WORK/examples.txt"
+# nearest rank of 3 files: p50 -> 2nd by size, p75..p99 -> 3rd
+check "one EXAMPLE per distinct video"        [ "$(cut -f2 "$WORK/examples.txt" | tr '\n' ' ')" = "50 75,90,95,99 " ]
+check "examples are the right files"          [ "$(cut -f10 "$WORK/examples.txt" | tr '\n' '|')" = "sub dir/b.mkv|c.mkv|" ]
+check "short video: whole file test-encoded"  [ "$(sed -n 1p "$WORK/examples.txt" | cut -f7)" = whole ]
+check "long video: parts test-encoded"        [ "$(sed -n 2p "$WORK/examples.txt" | cut -f7)" = sample ]
+check "examples change no source file"        [ "$BEFORE" = "$(snapshot "$V9")" ]
+check "test-encode files removed"             [ -z "$(find "$WORK" -maxdepth 1 -name 'stdconv-sample.*')" ]
+check "examples printed as text"              grep -q "p75/p90/p95/p99: .*c.mkv" "$WORK/out.txt"
+EST=$(sed -n 2p "$WORK/examples.txt" | cut -f4)
+run --yes --encoder x264 "$V9" "$LOGS"
+REAL=$(wc -c < "$V9/c.mp4" | tr -d ' ')
+check "estimate within 15 % of the real size ($EST vs $REAL)" between "$EST" $((REAL * 85 / 100)) $((REAL * 115 / 100))
+gen "$V9/long.mkv" 1920x1080 60 45 libx264
+TMPDIR="$WORK" "$SCRIPT" --dry-run --size 3840x2160 --encoder x264 "$V9" "$LOGS" >"$WORK/int.txt" 2>&1 &
+PID=$!
+for _ in $(seq 1 60); do [ -n "$(find "$WORK" -maxdepth 1 -name 'stdconv-sample.*')" ] && break; sleep 0.5; done
+kill -TERM "$PID"; wait "$PID"; RC=$?
+check "stop during test encodes exits 130"    [ "$RC" = 130 ]
+check "stop removes the test-encode file"     [ -z "$(find "$WORK" -maxdepth 1 -name 'stdconv-sample.*')" ]
+check "stop releases the lock"                [ ! -d "$LOGS/.standardize.lock" ]
+
+# ---------------------------------------------------------------------------
 echo
 echo "Result: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

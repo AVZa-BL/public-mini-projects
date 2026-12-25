@@ -153,7 +153,15 @@ fi
 echo $$ > "$LOCK_DIR/pid"
 # NOTE: no EXIT trap - bash 3.2 runs it in sub-shells too. Released explicitly at each exit.
 release_lock() { rm -rf "$LOCK_DIR"; }
-trap 'echo; echo "Stopped before converting anything."; emit DONE stopped; release_lock; exit 130' INT TERM HUP
+SAMPLE_PID=""; SAMPLE_OUT=""     # test encode of an example video (dry run), stopped and removed on Ctrl+C
+# shellcheck disable=SC2317,SC2329  # invoked only via the trap below; not dead code
+stop_before_run() {
+  trap - INT TERM HUP
+  if [ -n "$SAMPLE_PID" ]; then kill -KILL "$SAMPLE_PID" 2>/dev/null; wait "$SAMPLE_PID" 2>/dev/null; fi
+  [ -n "$SAMPLE_OUT" ] && rm -f "$SAMPLE_OUT"
+  echo; echo "Stopped before converting anything."; emit DONE stopped; release_lock; exit 130
+}
+trap stop_before_run INT TERM HUP
 
 RUN_ID="$(date +%Y%m%d_%H%M%S)"
 LOG="$LOG_DIR/standardize_${RUN_ID}.log"
@@ -229,6 +237,95 @@ is_compliant() { # uses P_* and extension ($1)
   case "$P_ROT" in 0|""|-0) ;; *) return 1 ;; esac
   case "$P_ACODEC" in aac|"") ;; *) return 1 ;; esac
   awk -v f="$P_FPS" -v t="$TARGET_FPS" 'BEGIN{exit !(f>t-0.01 && f<t+0.01)}'
+}
+
+# ---- encoder settings (shared by the real encode and the dry run's test encodes)
+VF="scale=w=${TARGET_W}:h=${TARGET_H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${TARGET_W}:${TARGET_H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${TARGET_FPS},format=yuv420p"
+set_vopts() { # video_kbps capped(0|1) -> VOPTS
+  if [ "$ENCODER" = "vt" ]; then
+    VOPTS=(-c:v h264_videotoolbox -allow_sw 1 -profile:v high -b:v "$1k" -maxrate "$(($1*3/2))k" -bufsize "$(($1*2))k")
+  else
+    local x264max=$((VBR_MAX_K*3/2)); [ "$2" = 1 ] && x264max=$1   # STD_NO_GROW: cap at the source rate
+    VOPTS=(-c:v libx264 -preset medium -crf "$X264_CRF" -profile:v high -level:v 4.1 -maxrate "${x264max}k" -bufsize "$((x264max*2))k")
+  fi
+  VOPTS+=(-g $((TARGET_FPS*2)))
+}
+
+# ---- example videos (dry run) --------------------------------------------------------
+EXAMPLE_PCTS="50 75 90 95 99"
+SAMPLE_PARTS=5; SAMPLE_PART_S=4      # 5 parts x 4 s, spread evenly over the video
+# estimate_example K: test-encodes parts of video K with the chosen settings (video
+# only, to a temp file outside the source folder) and scales the result to its full length.
+#   -> EX_EST EX_LOW EX_HIGH (bytes) EX_METHOD
+#   sample  = from the test-encoded parts; low/high = the smallest/largest part's bitrate
+#   whole   = the video is short, so all of it was test-encoded
+#   bitrate = no usable test encode; the bitrate-based prediction
+estimate_example() {
+  local k="$1" f="${FILES[$(($1-1))]}" ak=0 j parts=$SAMPLE_PARTS graph="" labels="" got inputs=()
+  EX_EST=${PRED[$k]}; EX_LOW=$EX_EST; EX_HIGH=$EX_EST; EX_METHOD="bitrate"
+  [ "${DUR[$k]}" -gt 0 ] || return 0
+  [ "${HASAUD[$k]}" = 1 ] && ak=$AUDIO_K
+  if [ "${DUR[$k]}" -lt $((SAMPLE_PARTS * SAMPLE_PART_S * 2)) ]; then
+    parts=1; inputs=(-i "$f")
+  else
+    for ((j=0;j<parts;j++)); do
+      inputs+=(-ss "$(awk -v d="${DURF[$k]}" -v j="$j" -v n="$parts" -v s="$SAMPLE_PART_S" 'BEGIN{printf "%.3f", d*(2*j+1)/(2*n)-s/2}')" -t "$SAMPLE_PART_S" -i "$f")
+    done
+  fi
+  for ((j=0;j<parts;j++)); do
+    graph="${graph}[${j}:v:0]setpts=PTS-STARTPTS,${VF}[v${j}];"; labels="${labels}[v${j}]"
+  done
+  set_vopts "${VBK[$k]}" "${CAPK[$k]}"
+  SAMPLE_OUT="$(mktemp "${TMPDIR:-/tmp}/stdconv-sample.XXXXXX")" || { SAMPLE_OUT=""; return 0; }
+  ffmpeg -nostdin -hide_banner -v error -y "${inputs[@]}" \
+    -filter_complex "$graph${labels}concat=n=$parts:v=1:a=0[v]" -map '[v]' -fps_mode cfr "${VOPTS[@]}" \
+    -f mp4 "$SAMPLE_OUT" 2>/dev/null &
+  SAMPLE_PID=$!
+  if wait "$SAMPLE_PID"; then
+    # packet sizes -> bytes per second of video, overall and per part; a test
+    # encode with under half of the expected frames is not trusted
+    got=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,size -of csv=p=0 "$SAMPLE_OUT" 2>/dev/null |
+      awk -F, -v fps="$TARGET_FPS" -v d="${DURF[$k]}" -v ak="$ak" -v n="$parts" -v s="$SAMPLE_PART_S" '
+        { p=(n>1)? int($1/s+0.0001) : 0; if(p>=n) p=n-1; b[p]+=$2; c[p]++; B+=$2; C++ }
+        END{ want=(n>1)? n*s*fps : d*fps
+             if (C==0 || C<want/2) exit 1
+             a=ak*1000/8; lo=-1; hi=0
+             for(p in b) if(c[p]>=fps/2 || n==1){ r=b[p]*fps/c[p]; if(lo<0||r<lo) lo=r; if(r>hi) hi=r }
+             printf "%.0f %.0f %.0f", d*(B*fps/C+a), d*(lo+a), d*(hi+a) }') \
+      && read -r EX_EST EX_LOW EX_HIGH <<< "$got" \
+      && { [ "$parts" -gt 1 ] && EX_METHOD="sample" || EX_METHOD="whole"; }
+  fi
+  SAMPLE_PID=""; rm -f "$SAMPLE_OUT"; SAMPLE_OUT=""
+}
+# The videos at the 50th...99th percentile by size among those to convert
+# (nearest rank, so each is a real file). In a small folder one video can
+# stand for several percentiles; it is then listed once.
+show_examples() {
+  local sorted p rank k pcts="" prev="" note pct
+  [ "$N_CONVERT" -gt 0 ] || return 0
+  sorted=$(for ((k=1;k<=TOTAL;k++)); do [ "${ACTION[$k]}" = CONVERT ] && echo "$(fsize "${FILES[$((k-1))]}") $k"; done | sort -n -k1,1 -k2,2)
+  say "  Example videos by size (percentiles of the $N_CONVERT to convert; now -> estimated, from short test encodes):"
+  for p in $EXAMPLE_PCTS end; do
+    k=""
+    if [ "$p" != end ]; then
+      rank=$(( (p * N_CONVERT + 99) / 100 ))
+      k=$(printf '%s\n' "$sorted" | sed -n "${rank}p" | cut -d' ' -f2)
+    fi
+    if [ -n "$prev" ] && [ "$k" != "$prev" ]; then
+      estimate_example "$prev"
+      local sb; sb=$(fsize "${FILES[$((prev-1))]}")
+      case "$EX_METHOD" in
+        sample) note="range $(human "$EX_LOW") - $(human "$EX_HIGH")" ;;
+        whole)  note="whole video test-encoded" ;;
+        *)      note="from the bitrate only, no test encode possible" ;;
+      esac
+      pct=$(awk -v a="$sb" -v b="$EX_EST" 'BEGIN{if(a>0) printf "%+.0f%%, ", (b-a)/a*100}')
+      say "    p${pcts//,//p}: $(human "$sb") -> ~$(human "$EX_EST")  ($pct$note)  $(relp "${FILES[$((prev-1))]}")"
+      emit EXAMPLE "$pcts" "$sb" "$EX_EST" "$EX_LOW" "$EX_HIGH" "$EX_METHOD" "${DUR[$prev]}" "${INFO[$prev]}" "$(relp "${FILES[$((prev-1))]}")"
+      pcts=""
+    fi
+    pcts="${pcts:+$pcts,}$p"; prev="$k"
+  done
 }
 
 # ---- collect files -----------------------------------------------------------------
@@ -350,6 +447,7 @@ fi
 echo
 
 if [ $DRY_RUN -eq 1 ]; then
+  show_examples
   for ((k=1;k<=TOTAL;k++)); do
     f="${FILES[$((k-1))]}"
     pred=""; [ "${ACTION[$k]}" = CONVERT ] && pred="${PRED[$k]}"   # out_bytes = predicted size
@@ -478,13 +576,7 @@ for ((k=1;k<=TOTAL;k++)); do
     N_FAIL=$((N_FAIL+1)); FAIL_CODES="$FAIL_CODES nospace"; DONE_MEDIA_S=$((DONE_MEDIA_S + DUR[$k])); continue
   fi
 
-  VF="scale=w=${TARGET_W}:h=${TARGET_H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${TARGET_W}:${TARGET_H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${TARGET_FPS},format=yuv420p"
-  if [ "$ENCODER" = "vt" ]; then
-    VOPTS=(-c:v h264_videotoolbox -allow_sw 1 -profile:v high -b:v "${vk}k" -maxrate "$((vk*3/2))k" -bufsize "$((vk*2))k")
-  else
-    x264max=$((VBR_MAX_K*3/2)); [ "${CAPK[$k]:-0}" = 1 ] && x264max=$vk   # STD_NO_GROW: cap at the source rate
-    VOPTS=(-c:v libx264 -preset medium -crf "$X264_CRF" -profile:v high -level:v 4.1 -maxrate "${x264max}k" -bufsize "$((x264max*2))k")
-  fi
+  set_vopts "$vk" "${CAPK[$k]:-0}"
 
   CUR_TMP="$tmp"; : > "$FFERR"; echo 1 > "$RCFILE"
   t0=$(date +%s)
@@ -492,7 +584,7 @@ for ((k=1;k<=TOTAL;k++)); do
   : > "$PIDFILE"
   { ffmpeg -nostdin -hide_banner -v error -y -i "$src" \
       -map 0:v:0 -map '0:a:0?' -map_metadata 0 -map_chapters -1 -sn -dn \
-      -vf "$VF" -fps_mode cfr "${VOPTS[@]}" -g $((TARGET_FPS*2)) -tag:v avc1 \
+      -vf "$VF" -fps_mode cfr "${VOPTS[@]}" -tag:v avc1 \
       -c:a aac -b:a "$AUDIO_BITRATE" -ac 2 -ar 48000 -af "aresample=async=1" \
       -max_muxing_queue_size 4096 -movflags +faststart \
       -progress pipe:1 -nostats "$tmp" 2>"$FFERR" &

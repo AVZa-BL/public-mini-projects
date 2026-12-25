@@ -79,6 +79,26 @@ The dry run prints the plan (file count, total duration and size, rough time
 estimate) and writes `standardize_<run-id>.csv` to the log folder with one
 `DRYRUN_*` row per video. Open that CSV and check the list before the real run.
 
+It then shows **example videos by size**: the real files at the 50th, 75th, 90th, 95th and 99th percentile (nearest
+rank) of the videos to convert, in the folder and its subfolders, each with an estimated output size for the chosen
+settings:
+
+```
+  Example videos by size (percentiles of the 5 to convert; now -> estimated, from short test encodes):
+    p50: 44.1 MB -> ~44.8 MB  (+2%, range 43.1 MB - 45.8 MB)  test.mp4
+    p75: 70.0 MB -> ~80.4 MB  (+15%, range 55.0 MB - 89.1 MB)  sub dir/mandel.mkv
+    p90/p95/p99: 125.5 MB -> ~53.3 MB  (-57%, range 149.8 KB - 125.7 MB)  mixed.mp4
+```
+
+* **How:** five 4-second parts, spread evenly over the video, are encoded with exactly the settings of a real run
+  (a video under 40 s is encoded whole), into a temp file outside the source folder that is deleted at once. The
+  result is scaled to the full length; audio is added at the chosen bitrate.
+* **Range:** the size if the whole video were like its least or most demanding part. It is not a confidence interval.
+* **Measured error:** the three files above came out at 44.9, 75.6 and 50.1 MB (estimates 0 %, +6 % and +6 % off;
+  x264 on Linux, synthetic videos). The Mac's hardware encoder has not been compared yet.
+* **Small folders:** one video can stand for several percentiles; it is listed once.
+* The *Predicted new size* total stays the quick bitrate-based figure for all files, so it can differ from the examples.
+
 ### 3. Real run
 
 ```bash
@@ -198,7 +218,7 @@ script, bundled inside the app, so every safety rule below applies unchanged.
 |------|--------------|
 | **Target** | *Videos*: the folder to convert. Use **Choose…** or drop a folder on the window. *Logs*: where the `.log`/`.csv` go (default `~/Library/Logs/Video Standardizer`). |
 | **Parameters** | Resolution (480p · 720p · 1080p · 1440p · 4K), frame rate (24 · 25 · 30 · 50 · 60), encoder (hardware / x264), video quality (bitrate rule and range, or the x264 CRF slider), audio bitrate, **Size** (*Never above the source bitrate*, `STD_NO_GROW=1`), and originals (delete after checks / keep as `name_720p30.mp4`). Choosing a resolution or frame rate resets the bitrate range to a sensible default (+50 % above 30 fps). All settings are remembered. |
-| **Preview** | Dry run: scans and shows the plan (to convert, already standard, unreadable, predicted size of the new files, estimated time) and changes nothing. |
+| **Preview** | Dry run: scans and shows the plan (to convert, already standard, unreadable, predicted size of the new files, estimated time), then **example videos** at the 50/75/90/95/99th size percentile with their estimated output size under the selected settings (see [Preview first](#2-preview-first-changes-nothing)). Changes nothing. |
 | **Start** | Converts. With *Delete originals* it asks for confirmation first. |
 | **Progress** | Scan progress, then an overall bar (files, % of total video time, time left), the current file with its own bar, speed and time left, ✓/✗ counters, failures grouped by cause with what to do about each (see *Reason codes* below), a list of finished files with sizes or the reason for a failure, unreadable files (also after real runs), and **Open Log / Open CSV / Show Logs Folder / ffmpeg Errors**. *Script output* shows the raw text. The Dock icon shows the overall %. |
 | **Retry failed** | After a run with failures, runs again on only the failed files (current settings; the list is saved as `retry_failed_<time>.txt` in the log folder and passed with `--only-list`). |
@@ -226,6 +246,7 @@ reads one event line per step:
 | `SCAN` | index, total, path |
 | `PLAN` | total, convert, skip, broken, video_seconds, bytes, estimate_seconds, predicted_bytes |
 | `BROKEN` | path |
+| `EXAMPLE` | percentiles ("90,95,99"), bytes, estimated_bytes, low_bytes, high_bytes, method (`sample` · `whole` · `bitrate` = no test encode possible), duration_s, "codec/audio,WxH,fps", path (dry run only) |
 | `FILE` | index, count, duration_s, bytes, "codec/audio,WxH,fps", path |
 | `PROG` | file_%, position_s, duration_s, speed_x, overall_%, overall_eta_s, file_eta_s |
 | `RESULT` | index, status, src_bytes, out_bytes, elapsed_s, speed_x, original_deleted, path, reason, reason_code |
@@ -367,7 +388,7 @@ swiftc -o /tmp/core-tests app/Sources/Core/*.swift app/Tests/CoreTests/main.swif
 
 The test builds small synthetic videos with ffmpeg in a temp folder (1080p,
 4K60, portrait without audio, MKV/AVI/MOV, a name collision, unicode and `[ ]`
-in paths, a corrupt file, a truncated file) and checks 74 behaviours:
+in paths, a corrupt file, a truncated file) and checks 100+ behaviours:
 dry-run immutability, conversion results, deletion rules, skip logic, re-run
 no-op, validation failure, `--keep-originals`, the lock, interruption
 cleanup, custom standards (`STD_*`, `--size`, `--fps`), refusal of invalid
