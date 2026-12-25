@@ -64,9 +64,12 @@ struct JobSettings: Equatable {
     var originals: OriginalsPolicy = .delete
     /// STD_NO_GROW: never a video bitrate above the source's.
     var noGrow = false
+    /// STD_JOBS: videos converted at the same time.
+    var parallelJobs = 2
 
     static let fpsChoices = [24, 25, 30, 50, 60]
     static let audioChoices = [96, 128, 160, 192, 256]
+    static let parallelChoices = [1, 2, 3, 4, 6, 8]
     static let factorChoices = [100, 125, 150]
 
     /// Default bitrate range for a resolution and frame rate (+50 % above 30 fps).
@@ -129,6 +132,7 @@ struct JobSettings: Equatable {
             "STD_VBR_MAX_K": String(maxBitrateK),
             "STD_X264_CRF": String(crf),
             "STD_NO_GROW": noGrow ? "1" : "0",
+            "STD_JOBS": String(parallelJobs),
         ]
     }
 }

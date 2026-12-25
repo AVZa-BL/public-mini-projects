@@ -16,7 +16,7 @@ struct ProgressPanel: View {
                 if let plan = state.plan { planTiles(plan) }
                 if !state.examples.isEmpty || state.isEstimating { examplesTable }
                 if state.phase == .converting || (state.phase == .finished && !state.dryRun && state.plan != nil) { overall }
-                if let file = state.current, state.phase == .converting { currentFile(file) }
+                if state.phase == .converting { ForEach(state.active) { currentFile($0) } }
                 if !state.failureCounts.isEmpty { failureGroups }
                 if !state.results.isEmpty { resultsList }
                 if !state.brokenFiles.isEmpty { brokenList }
@@ -125,7 +125,7 @@ struct ProgressPanel: View {
     }
 
     private var overall: some View {
-        let count = state.current?.count ?? state.plan?.convert ?? 0
+        let count = state.plan?.convert ?? state.active.first?.count ?? 0
         let doneFiles = state.converted + state.failed
         return VStack(alignment: .leading, spacing: 4) {
             HStack {

@@ -47,11 +47,13 @@ struct RunState {
         }
     }
 
-    struct CurrentFile: Equatable {
+    /// A video being converted right now; several can run at once.
+    struct CurrentFile: Equatable, Identifiable {
         var index = 0, count = 0
         var path = "", info = ""
         var durationSeconds = 0, bytes: Int64 = 0
         var percent = 0.0, position = 0, speed = 0.0, eta = 0
+        var id: Int { return index }
     }
 
     struct ResultRow: Identifiable, Equatable {
@@ -76,7 +78,7 @@ struct RunState {
     var plan: Plan? = nil
     var brokenFiles: [String] = []
     var examples: [Example] = []
-    var current: CurrentFile? = nil
+    var active: [CurrentFile] = []      // in the order they were started
     var overallPercent = 0.0
     var overallETA = 0
     var converted = 0, failed = 0
@@ -117,17 +119,21 @@ struct RunState {
                                     durationSeconds: duration, info: info, path: path))
         case let .file(index, count, duration, bytes, info, path):
             phase = .converting
-            current = CurrentFile(index: index, count: count, path: path, info: info,
-                                  durationSeconds: duration, bytes: bytes)
-        case let .progress(percent, position, _, speed, overall, overallEta, fileEta):
-            if current == nil { current = CurrentFile() }
-            current?.percent = percent
-            current?.position = position
-            current?.speed = speed
-            current?.eta = fileEta
+            active.removeAll { $0.index == index }
+            active.append(CurrentFile(index: index, count: count, path: path, info: info,
+                                      durationSeconds: duration, bytes: bytes))
+        case let .progress(index, percent, position, _, speed, overall, overallEta, fileEta):
+            if let i = index == 0 ? active.indices.last : active.firstIndex(where: { $0.index == index }) {
+                active[i].percent = percent
+                active[i].position = position
+                active[i].speed = speed
+                active[i].eta = fileEta
+            }
             overallPercent = overall
             overallETA = overallEta
         case let .result(index, status, srcBytes, outBytes, el, speed, deleted, path, reason, reasonCode):
+            let count = active.first { $0.index == index }?.count ?? 0
+            active.removeAll { $0.index == index }
             var code = ""
             if status == "CONVERTED" {
                 converted += 1; bytesIn += srcBytes; bytesOut += outBytes
@@ -142,7 +148,7 @@ struct RunState {
                                      outputBytes: outBytes, elapsed: el, speed: speed,
                                      originalDeleted: deleted, reason: reason, code: code), at: 0)
             if results.count > RunState.maxResults { results.removeLast(results.count - RunState.maxResults) }
-            if let count = current?.count, count > 0, let plan = plan, plan.mediaSeconds == 0 {
+            if count > 0, let plan = plan, plan.mediaSeconds == 0 {
                 overallPercent = Double(converted + failed) / Double(count) * 100
             }
         case let .summary(ok, fail, _, _, inBytes, outBytes, el, log, csv, errLog):
@@ -162,7 +168,7 @@ struct RunState {
     /// Called once the script process has exited.
     mutating func finish(exitStatus: Int32, stopRequested: Bool) {
         phase = .finished
-        current = nil
+        active = []
         if stopRequested || doneKind == "stopped" || exitStatus == 130 || exitStatus == 143 {
             outcome = .stopped
         } else if doneKind == "dryrun" {

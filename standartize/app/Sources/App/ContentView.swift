@@ -18,6 +18,7 @@ struct ContentView: View {
     @AppStorage("audioK") private var audioK = 160
     @AppStorage("originals") private var originals: OriginalsPolicy = .delete
     @AppStorage("noGrow") private var noGrow = false
+    @AppStorage("parallelJobs") private var parallelJobs = 2
 
     // Window-only flags. An ObservableObject instead of @State: the Command
     // Line Tools (no Xcode) cannot expand SwiftUI's @State macro.
@@ -29,6 +30,7 @@ struct ContentView: View {
         s.resolution = resolution; s.fps = fps; s.encoder = encoder
         s.bitrateFactorPct = factor; s.minBitrateK = minK; s.maxBitrateK = maxK
         s.crf = crf; s.audioBitrateK = audioK; s.originals = originals; s.noGrow = noGrow
+        s.parallelJobs = parallelJobs
         return s
     }
 
@@ -131,6 +133,15 @@ struct ContentView: View {
                     }
                     .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360)
                     EmptyView()
+                }
+                GridRow {
+                    Text("At the same time")
+                    Picker("", selection: $parallelJobs) {
+                        ForEach(JobSettings.parallelChoices, id: \.self) { n in Text("\(n)").tag(n) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360)
+                    .help("How many videos are converted at once. More can be faster until the encoder, the processor or the drive is the limit; then each video just runs slower.")
+                    Text(parallelJobs == 1 ? "video" : "videos").foregroundStyle(.secondary)
                 }
                 GridRow {
                     Text("Video quality")
@@ -306,7 +317,7 @@ struct ContentView: View {
             let n = s.plan?.skip ?? 0
             return n == 0 ? "No video files were found in this folder." : "All \(n) videos already match \(s.target). Nothing was changed."
         case .stopped?:
-            return "\(s.converted) converted before stopping. The file in progress kept its original. Press Start to continue."
+            return "\(s.converted) converted before stopping. Videos in progress kept their originals. Press Start to continue."
         default:
             let why = s.failureSummary.isEmpty ? "" : " Failed: \(s.failureSummary)."
             return "\(s.converted) converted, \(s.failed) failed (originals kept) in \(Format.duration(s.elapsed)). \(Format.bytes(s.bytesIn)) → \(Format.bytes(s.bytesOut)).\(why)"

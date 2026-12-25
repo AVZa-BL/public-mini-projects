@@ -19,7 +19,9 @@ expect(EventParser.parse("@@PLAN\(t)10\(t)7\(t)2\(t)1\(t)3600\(t)123456789\(t)40
        == .plan(total: 10, convert: 7, skip: 2, broken: 1, mediaSeconds: 3600, bytes: 123456789, estimateSeconds: 400,
                 predictedBytes: 0), "PLAN of an older script: no forecast")
 expect(EventParser.parse("@@PROG\(t)48.20\(t)709\(t)1471\(t)9.00\(t)1.800\(t)338000\(t)84")
-       == .progress(percent: 48.2, position: 709, duration: 1471, speed: 9.0, overallPercent: 1.8, overallETA: 338000, fileETA: 84), "PROG")
+       == .progress(index: 0, percent: 48.2, position: 709, duration: 1471, speed: 9.0, overallPercent: 1.8, overallETA: 338000, fileETA: 84), "PROG of an older script: index 0")
+expect(EventParser.parse("@@PROG\(t)48.20\(t)709\(t)1471\(t)9.00\(t)1.800\(t)338000\(t)84\(t)7")
+       == .progress(index: 7, percent: 48.2, position: 709, duration: 1471, speed: 9.0, overallPercent: 1.8, overallETA: 338000, fileETA: 84), "PROG with file index")
 expect(EventParser.parse("@@RESULT\(t)2\(t)FAILED_VALIDATION\(t)500\(t)0\(t)3\(t)1.5\(t)no\(t)x.mp4\(t)duration mismatch\(t)duration")
        == .result(index: 2, status: "FAILED_VALIDATION", sourceBytes: 500, outputBytes: 0, elapsed: 3, speed: 1.5,
                   originalDeleted: "no", path: "x.mp4", reason: "duration mismatch", code: "duration"), "RESULT with reason and code")
@@ -30,7 +32,7 @@ expect(EventParser.parse("@@DONE\(t)dryrun\(t)/l/a.log\(t)/l/a.csv") == .done(ki
 expect(EventParser.parse("\u{1B}[33mUnreadable files\u{1B}[0m") == .text("Unreadable files"), "ANSI stripped")
 expect(EventParser.parse("  Plan line\r") == .text("  Plan line"), "CR stripped")
 expect(EventParser.parse("@@UNKNOWN\(t)x") == .text("@@UNKNOWN\tx"), "unknown event is text")
-expect(EventParser.parse("@@PROG\(t)bad") == .progress(percent: 0, position: 0, duration: 0, speed: 0,
+expect(EventParser.parse("@@PROG\(t)bad") == .progress(index: 0, percent: 0, position: 0, duration: 0, speed: 0,
                                                         overallPercent: 0, overallETA: 0, fileETA: 0), "malformed numbers → 0")
 
 // MARK: run state
@@ -40,8 +42,8 @@ expect(s.phase == .scanning && s.target == "1920×1080 · 60 fps", "START → sc
 s.apply(.plan(total: 3, convert: 2, skip: 1, broken: 0, mediaSeconds: 100, bytes: 1000, estimateSeconds: 11, predictedBytes: 900))
 expect(s.phase == .converting && s.plan?.convert == 2, "PLAN → converting")
 s.apply(.file(index: 1, count: 2, durationSeconds: 50, bytes: 400, info: "h264/aac,1280x720,30.000", path: "a.mov"))
-s.apply(.progress(percent: 50, position: 25, duration: 50, speed: 5, overallPercent: 25, overallETA: 15, fileETA: 5))
-expect(s.current?.percent == 50 && s.overallPercent == 25 && s.overallETA == 15, "PROG updates file and overall")
+s.apply(.progress(index: 0, percent: 50, position: 25, duration: 50, speed: 5, overallPercent: 25, overallETA: 15, fileETA: 5))
+expect(s.active.first?.percent == 50 && s.overallPercent == 25 && s.overallETA == 15, "PROG updates file and overall")
 s.apply(.result(index: 1, status: "CONVERTED", sourceBytes: 400, outputBytes: 500, elapsed: 10, speed: 5,
                 originalDeleted: "yes", path: "a.mp4", reason: "", code: ""))
 s.apply(.result(index: 2, status: "FAILED_ENCODE", sourceBytes: 600, outputBytes: 0, elapsed: 1, speed: 0,
@@ -52,6 +54,20 @@ expect(s.failureCounts == ["encode": 1] && s.failedPaths == ["b.mkv"], "missing 
 s.apply(.done(kind: "complete", log: "/l/x.log", csv: "/l/x.csv"))
 s.finish(exitStatus: 1, stopRequested: false)
 expect(s.outcome == .completedWithFailures(1) && s.phase == .finished && s.csvPath == "/l/x.csv", "complete with failures")
+
+// MARK: several videos at once
+var par = RunState()
+par.apply(.plan(total: 3, convert: 3, skip: 0, broken: 0, mediaSeconds: 30, bytes: 30, estimateSeconds: 3, predictedBytes: 30))
+for i in 1...2 { par.apply(.file(index: i, count: 3, durationSeconds: 10, bytes: 10, info: "i", path: "p\(i)")) }
+par.apply(.progress(index: 1, percent: 30, position: 3, duration: 10, speed: 2, overallPercent: 20, overallETA: 9, fileETA: 4))
+par.apply(.progress(index: 2, percent: 60, position: 6, duration: 10, speed: 4, overallPercent: 30, overallETA: 8, fileETA: 1))
+par.apply(.progress(index: 9, percent: 99, position: 9, duration: 10, speed: 4, overallPercent: 30, overallETA: 8, fileETA: 1))
+expect(par.active.map { $0.percent } == [30, 60] && par.overallPercent == 30, "PROG goes to the video it names")
+par.apply(.result(index: 1, status: "CONVERTED", sourceBytes: 10, outputBytes: 5, elapsed: 1, speed: 1,
+                  originalDeleted: "yes", path: "p1", reason: "", code: ""))
+expect(par.active.map { $0.path } == ["p2"] && par.converted == 1, "a finished video leaves the active list, the other stays")
+par.finish(exitStatus: 130, stopRequested: true)
+expect(par.active.isEmpty, "nothing active after the run")
 
 // MARK: failure groups
 var groups = RunState()
@@ -117,6 +133,9 @@ let env = j.environment()
 expect(env["STD_WIDTH"] == "1920" && env["STD_HEIGHT"] == "1080" && env["STD_FPS"] == "60" && env["STD_EVENTS"] == "1"
        && env["STD_AUDIO_BITRATE"] == "160k", "environment")
 expect(j.tag == "1080p60", "tag")
+expect(env["STD_JOBS"] == "2", "two videos at a time by default")
+j.parallelJobs = 4
+expect(j.environment()["STD_JOBS"] == "4", "STD_JOBS follows the setting")
 expect(j.validationProblems(fileExists: { _ in true }).isEmpty, "valid settings")
 var bad = JobSettings()
 expect(bad.validationProblems(fileExists: { _ in false }).count == 2, "missing source and logs")
