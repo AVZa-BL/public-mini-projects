@@ -17,7 +17,7 @@ For meetings in a room there are also an **iPhone app** and an **Android app** (
 |------|--------|------|
 | Speech → text, language per ~30 s speech chunk | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (Whisper `large-v3-turbo`, ~99 languages) on the CPU; on Apple silicon [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) on the GPU (`MT_ENGINE=auto`, the default, picks it when installed) | locally, offline after the first model download |
 | Who spoke (`--speakers`) | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaker diarization: pyannote segmentation 3.0 + 3D-Speaker ERes2Net embeddings (47 MB, fetched at setup); optionally [pyannote.audio](https://github.com/pyannote/pyannote-audio) | locally |
-| Translation (default) | Claude API | needs `ANTHROPIC_API_KEY` and internet |
+| Translation (default) | Claude API: Sonnet 5.5 unless another model and effort are chosen (`--claude-model`, `--claude-effort`) | needs `ANTHROPIC_API_KEY` and internet |
 | Translation (`--offline`) | NLLB-200 (Meta) on CTranslate2; on Apple silicon also Hy-MT3 7B (Tencent) or TranslateGemma 12B (Google) through mlx-lm. NLLB-200's licence is non-commercial: for business use see [Licence and business use](#licence-and-business-use) | locally; downloads the model once (1.4 GB, 4.2 GB or 7 GB), then no internet and no key |
 
 Claude itself does not take audio input, so a speech model does the transcription; translation is Claude's, or the local model's when you choose offline.
@@ -287,6 +287,7 @@ python3 mt.py transcribe data/<id>/audio.wav --into data/<id> --stem standup   #
 python3 mt.py transcribe *.mp3 --out ~/Documents/transcripts       # several files, results in one folder
 python3 mt.py translate call.transcript.txt --to Spanish           # load a transcript, write call.Spanish.txt
 python3 mt.py transcribe call.m4a --to English --offline           # translate on this Mac: no Claude, no API key
+python3 mt.py transcribe call.m4a --to English --claude-model claude-opus-5-6 --claude-effort high   # another Claude model and effort
 python3 mt.py record --name weekly --to English                    # microphone; files land in data/<id>/
 ```
 
@@ -897,6 +898,50 @@ every tag right (word error rate 8 %). That is why `auto` means `finest` as soon
 - **Limits:** a very short chunk gives the detector little to judge from (a language list helps), and a language change **inside**
   a chunk, or inside a sentence, is still not seen: Whisper's output carries no language per word, so no setting can follow that.
 
+## Translation with Claude: model and effort (`--claude-model`, `--claude-effort`, since 1.22.0)
+
+Without `--offline`, Claude translates: by default Claude Sonnet 5.5 at its own default effort, as before 1.22.0. Both can be
+chosen on every command that translates (`transcribe`, `call`, `record`, `follow`, `translate`, `show`), and in the Mac app:
+*Claude model* and *Effort*, shown when *Translate offline* is unticked (the choice is remembered).
+
+```bash
+python3 mt.py transcribe call.m4a --to English --claude-model claude-opus-5-6                     # another model
+python3 mt.py transcribe call.m4a --to English --claude-model claude-haiku-5-5 --claude-effort low  # fast and cheap
+python3 mt.py translate call.transcript.txt --to German --claude-effort max                       # the default model, thinking longest
+MT_CLAUDE_MODEL=claude-sonnet-5-6 MT_CLAUDE_EFFORT=medium python3 mt.py record --live --to English  # the same through the environment
+```
+
+| Model (`--claude-model`) | List price per million tokens, in / out | Default effort | Notes |
+|---|---|---|---|
+| `claude-sonnet-5-5` (default) | $2 / $10 | high | decides for itself when to think |
+| `claude-sonnet-5-6` | $2 / $10 | medium | fast; always thinks |
+| `claude-opus-5-6` | $4 / $20 | medium | always thinks; needs 30-day data retention (below) |
+| `claude-opus-5-5` | $4 / $20 | medium | |
+| `claude-haiku-5-5` | from $0.10 / $0.50 | medium | the fastest and cheapest |
+| `claude-fable-5-2` | $8 / $40 | high | made for demanding reasoning; always thinks; needs 30-day data retention |
+
+- **Any model id** works on the command line (`--claude-model`, `MT_CLAUDE_MODEL`); the app's menu offers the six above. The
+  prices and default efforts are Anthropic's in December 2026 ([models overview](https://platform.claude.com/docs/en/models/overview),
+  [effort](https://platform.claude.com/docs/en/build-with-claude/effort)); check there before relying on them.
+- **Effort** (`--claude-effort low|medium|high|xhigh|max`, `MT_CLAUDE_EFFORT`) is how long Claude thinks before it answers
+  (the API's `output_config.effort`). `default`, or nothing, sends none, so the model's own default applies. Higher is slower
+  and costs more, as thinking is billed as output tokens. At `xhigh` and `max` the request gets room for 64,000 tokens and is
+  streamed, as Anthropic's effort guide advises; in a live recording the translated lines then come later. An unknown value in
+  `MT_CLAUDE_EFFORT` is ignored with a warning; on the command line it is refused.
+- **Which model or effort translates best has not been measured in this project**: no test compares their translations of
+  real meetings. Anthropic's guide suggests starting the newer models at their default and changing it where a test of your
+  own shows a gain.
+- **Reuse.** A translation is labelled with the model and effort that made it (`tr_by` in `transcript.json`; `claude` for the
+  default model at its default effort, as before). The final pass reuses a live line, and a stored meeting's cached
+  translation is used again, only when the same model at the same effort made it: another choice translates anew, and costs
+  anew.
+- **An effort needs the `anthropic` package 0.78 or newer**, the first whose requests take `output_config` with an effort
+  (`requirements.txt` asks for it; the Mac app runs its setup again for each new version). With an older package a job with
+  an effort stops with a message that says what to install; without an effort it works as before.
+- **Data retention.** Opus 5.6 and Fable 5.2 require the API account's 30-day data retention: on an account with zero data
+  retention they return an error unless the organization is eligible ([data retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)).
+  With every model the transcript text is sent to the Claude API.
+
 ## Offline translation (`--offline`)
 
 Works on `transcribe`, `translate`, `record` and `show`, and as a checkbox in the Mac app. Each line is translated from the
@@ -1152,7 +1197,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.21.0.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.22.0.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1188,6 +1233,10 @@ and marked*): signs weighing 3 or more make it doubtful, shown in the window, in
 1.21.0 keeps two kinds of line in the original in every translation (see *Lines kept in the original*): a line with fewer than
 2 letters is no longer sent to a translator, and a chat reply instead of a translation is recognised in nine languages and from
 Claude too; the note at the end counts both.
+1.22.0 lets you choose the Claude model and effort that translate (see *Translation with Claude: model and effort*):
+`--claude-model` and `--claude-effort` on every command that translates, `MT_CLAUDE_EFFORT` beside `MT_CLAUDE_MODEL`, and two
+menus in the Mac app; a translation is reused only by the same model at the same effort. An effort needs the `anthropic`
+package 0.78 or newer.
 
 ## Tests
 
@@ -1202,6 +1251,8 @@ pip install pytest numpy && python3 -m pytest tests                    # mt.py (
 # tests/test_windows.py covers the Windows parts (faked where needed) and runs for real on the Windows CI job, where the
 # tests that send POSIX signals skip; on Windows run them with $env:PYTHONUTF8 = "1"
 # tests/test_ghost_audit.py runs tools/ghost_audit.py on three synthetic meetings (level only unless faster-whisper is installed)
+# tests/test_claude_settings.py (1.22.0): the Claude model and effort: the request (an effort, streaming at xhigh and max), the
+# label and reuse, the options of every command, and the app's menus against mt.py's CLAUDE_MODELS and CLAUDE_EFFORTS
 swiftc -module-name CoreTests app/Sources/Core/*.swift app/Tests/CoreTests/main.swift -o /tmp/mt-core-tests && /tmp/mt-core-tests   # the app's logic
 python3 -I tools/export_shared.py && python3 -m pytest tests/test_export_shared.py   # the phone apps' shared files (shared/), made from mt.py
 ```

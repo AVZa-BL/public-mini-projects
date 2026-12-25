@@ -309,6 +309,35 @@ expect(OfflineTranslator.initial(stored: "", appleSilicon: true) == .hy, "an emp
 expect(OfflineTranslator.allCases.map { $0.rawValue } == ["hy", "gemma", "nllb"], "menu order: the default first; raw values are mt.py's --translator values")
 expect(OfflineTranslator.hy.label.contains("4.2 GB") && OfflineTranslator.hy.hint.contains("4.2 GB") && OfflineTranslator.hy.hint.contains("Apache-2.0"), "Hy-MT3's size and licence are shown")
 expect(OfflineTranslator.gemma.label == "TranslateGemma 12B (7 GB, Apple silicon)" && OfflineTranslator.nllb.label == "NLLB-200 (1.4 GB)", "the two older labels are unchanged")
+// The Claude model and effort (1.22.0): passed with Claude only, and only when they are not the defaults.
+var claudeJob = JobSettings(); claudeJob.files = ["/m/a.mp3"]; claudeJob.targets = ["English"]
+expect(claudeJob.arguments(scriptPath: "m") == ["m", "transcribe", "/m/a.mp3", "--to", "English"], "the default model at its default effort: nothing more is passed")
+var opusMax = claudeJob; opusMax.claudeModel = .opus56; opusMax.claudeEffort = .max
+expect(opusMax.arguments(scriptPath: "m") == ["m", "transcribe", "/m/a.mp3", "--claude-model", "claude-opus-5-6", "--claude-effort", "max", "--to", "English"], "a chosen model and effort are passed")
+var effortOnly = claudeJob; effortOnly.claudeEffort = .low
+expect(effortOnly.arguments(scriptPath: "m") == ["m", "transcribe", "/m/a.mp3", "--claude-effort", "low", "--to", "English"], "an effort alone, with the default model")
+var haikuOnly = claudeJob; haikuOnly.claudeModel = .haiku55
+expect(haikuOnly.arguments(scriptPath: "m") == ["m", "transcribe", "/m/a.mp3", "--claude-model", "claude-haiku-5-5", "--to", "English"], "a model alone, at its default effort")
+var opusLive = opusMax; opusLive.mode = .record
+let claudeTail = ["--claude-model", "claude-opus-5-6", "--claude-effort", "max", "--to", "English"]
+expect(opusLive.recordingArguments(scriptPath: "m").suffix(6) == ArraySlice(claudeTail), "the live translation uses them too")
+expect(opusMax.followArguments(scriptPath: "m", mic: "a.wav", system: "b.wav", into: "/d").suffix(6) == ArraySlice(claudeTail), "a followed call too")
+expect(opusMax.translateStoredArguments(scriptPath: "m", entry: Recordings.Entry(folder: "/d/1", name: "x", date: nil, kind: .single(audio: "/d/1/a.wav"), hasTranscript: true, hasCheckpoint: false)) == ["m", "translate", "/d/1"] + claudeTail, "a stored meeting too")
+var opusOffline = opusMax; opusOffline.offline = true
+expect(!opusOffline.arguments(scriptPath: "m").contains("--claude-model") && !opusOffline.arguments(scriptPath: "m").contains("--claude-effort"), "offline: no Claude setting is passed")
+var opusNone = opusMax; opusNone.targets = []
+expect(!opusNone.arguments(scriptPath: "m").contains("--claude-model") && !opusNone.arguments(scriptPath: "m").contains("--claude-effort"), "no language to translate to: none either")
+var opusForm = opusLive; opusForm.claudeModel = .haiku55; opusForm.claudeEffort = .standard
+expect(opusLive.atStop(now: opusForm).claudeModel == .haiku55 && opusLive.atStop(now: opusForm).claudeEffort == .standard, "the final pass takes the model and effort chosen by the time the recording stops, as the other translation settings")
+expect(ClaudeModel.standard == .sonnet55 && ClaudeModel.initial(stored: nil) == .sonnet55, "never picked: Sonnet 5.5, mt.py's default")
+expect(ClaudeModel.initial(stored: "claude-fable-5-2") == .fable52, "a stored choice is kept")
+expect(ClaudeModel.initial(stored: "claude-gone-1") == .standard && ClaudeModel.initial(stored: "") == .standard, "a model this version does not offer counts as never picked")
+expect(ClaudeModel.allCases.map { $0.rawValue } == ["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"], "menu order: the default first; the raw values are model ids (mt.py's CLAUDE_MODELS)")
+expect(ClaudeModel.allCases.allSatisfy { !$0.label.isEmpty && !$0.hint.isEmpty }, "every Claude model is described")
+expect(ClaudeModel.opus56.hint.contains("30-day") && ClaudeModel.fable52.hint.contains("30-day") && ClaudeModel.allCases.filter { $0.hint.contains("30-day") }.count == 2, "the data-retention note: Opus 5.6 and Fable 5.2 only")
+expect(ClaudeEffort.allCases.map { $0.rawValue } == ["", "low", "medium", "high", "xhigh", "max"], "the model's default, then the five efforts in order (mt.py's CLAUDE_EFFORTS)")
+expect(ClaudeEffort.initial(stored: nil) == .standard && ClaudeEffort.initial(stored: "") == .standard && ClaudeEffort.initial(stored: "huge") == .standard, "no or an unknown stored effort: the model's default")
+expect(ClaudeEffort.initial(stored: "xhigh") == .xhigh && ClaudeEffort.standard.label == "Model's default" && ClaudeEffort.max.label == "max", "a stored effort is kept; the labels")
 var offNone = JobSettings(); offNone.files = ["/m/a.mp3"]; offNone.offline = true
 expect(offNone.arguments(scriptPath: "m") == ["m", "transcribe", "/m/a.mp3"], "offline without languages adds nothing")
 var offTr = JobSettings(); offTr.mode = .translate; offTr.files = ["/t/a.txt"]; offTr.targets = ["German"]; offTr.offline = true
