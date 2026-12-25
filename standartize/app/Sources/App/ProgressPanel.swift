@@ -12,8 +12,9 @@ struct ProgressPanel: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
                 header
-                if state.phase == .scanning || (state.phase == .starting) { scanning }
+                if (state.phase == .scanning || state.phase == .starting) && !state.isEstimating { scanning }
                 if let plan = state.plan { planTiles(plan) }
+                if !state.examples.isEmpty || state.isEstimating { examplesTable }
                 if state.phase == .converting || (state.phase == .finished && !state.dryRun && state.plan != nil) { overall }
                 if let file = state.current, state.phase == .converting { currentFile(file) }
                 if !state.failureCounts.isEmpty { failureGroups }
@@ -34,7 +35,7 @@ struct ProgressPanel: View {
             switch state.phase {
             case .starting, .scanning:
                 ProgressView().controlSize(.small)
-                Text("Scanning videos…").font(.headline)
+                Text(state.isEstimating ? "Test-encoding example videos…" : "Scanning videos…").font(.headline)
             case .converting:
                 ProgressView().controlSize(.small)
                 Text("Converting to \(state.target)").font(.headline)
@@ -89,6 +90,36 @@ struct ProgressPanel: View {
             Text(note).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+    }
+
+    /// Real videos at the 50th…99th percentile by size, each with its estimated output size.
+    private var examplesTable: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Example videos by size, with these settings").font(.subheadline.weight(.medium))
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+                GridRow {
+                    Text("Percentile"); Text("Video"); Text("Now"); Text("Estimated"); Text("Change"); Text("Range")
+                }
+                .foregroundStyle(.secondary)
+                ForEach(state.examples) { e in
+                    GridRow {
+                        Text(e.label).fontWeight(.semibold)
+                        Text(e.path).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .help(e.path + "\n" + e.info.replacingOccurrences(of: ",", with: " · ") + " · " + Format.duration(e.durationSeconds))
+                        Text(Format.bytes(e.sourceBytes))
+                        Text(verbatim: "~" + Format.bytes(e.estimatedBytes))
+                        Text(e.change).foregroundStyle(e.grows ? Color.orange : Color.primary)
+                        Text(e.basis).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .font(.caption).monospacedDigit()
+            Text("p90 = 90 % of the videos to convert are this size or smaller. Estimates come from short test encodes; the range is the least and most demanding part tested.")
+                .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
     }

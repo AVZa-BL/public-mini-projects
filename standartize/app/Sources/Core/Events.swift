@@ -10,6 +10,9 @@ enum StdEvent: Equatable {
     case plan(total: Int, convert: Int, skip: Int, broken: Int,
               mediaSeconds: Int, bytes: Int64, estimateSeconds: Int, predictedBytes: Int64)
     case broken(path: String)
+    /// Preview only: a video at one or more size percentiles, with its estimated output size.
+    case example(percentiles: [Int], sourceBytes: Int64, estimatedBytes: Int64, lowBytes: Int64, highBytes: Int64,
+                 method: String, durationSeconds: Int, info: String, path: String)
     case file(index: Int, count: Int, durationSeconds: Int, bytes: Int64, info: String, path: String)
     case progress(percent: Double, position: Int, duration: Int, speed: Double,
                   overallPercent: Double, overallETA: Int, fileETA: Int)
@@ -43,6 +46,10 @@ enum EventParser {
                          mediaSeconds: n(5), bytes: big(6), estimateSeconds: n(7), predictedBytes: big(8))
         case "BROKEN":
             return .broken(path: s(1))
+        case "EXAMPLE":
+            return .example(percentiles: s(1).split(separator: ",").compactMap { Int($0) }, sourceBytes: big(2),
+                            estimatedBytes: big(3), lowBytes: big(4), highBytes: big(5), method: s(6),
+                            durationSeconds: n(7), info: s(8), path: s(9))
         case "FILE":
             return .file(index: n(1), count: n(2), durationSeconds: n(3), bytes: big(4), info: s(5), path: s(6))
         case "PROG":

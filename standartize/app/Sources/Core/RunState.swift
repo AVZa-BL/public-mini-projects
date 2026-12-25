@@ -19,6 +19,34 @@ struct RunState {
         var predictedBytes: Int64 = 0   // 0: older script without a forecast
     }
 
+    /// A video at one or more size percentiles, with its estimated output size (preview only).
+    struct Example: Equatable, Identifiable {
+        let percentiles: [Int]
+        let sourceBytes: Int64, estimatedBytes: Int64, lowBytes: Int64, highBytes: Int64
+        let method: String          // sample · whole · bitrate
+        let durationSeconds: Int
+        let info: String, path: String
+
+        var id: String { return path }
+        var grows: Bool { return estimatedBytes > sourceBytes }
+        /// "p50" or "p90 · p95 · p99"
+        var label: String { return percentiles.map { "p\($0)" }.joined(separator: " · ") }
+        /// "+12 %", "−57 %"
+        var change: String {
+            guard sourceBytes > 0 else { return "" }
+            let pct = Int((Double(estimatedBytes - sourceBytes) / Double(sourceBytes) * 100).rounded())
+            return (pct > 0 ? "+" : pct < 0 ? "−" : "") + "\(abs(pct)) %"
+        }
+        /// How sure the estimate is, in a few words.
+        var basis: String {
+            switch method {
+            case "sample": return "\(Format.bytes(lowBytes)) – \(Format.bytes(highBytes))"
+            case "whole": return "whole video tested"
+            default: return "from bitrate only"
+            }
+        }
+    }
+
     struct CurrentFile: Equatable {
         var index = 0, count = 0
         var path = "", info = ""
@@ -47,6 +75,7 @@ struct RunState {
     var scanIndex = 0, scanTotal = 0, scanPath = ""
     var plan: Plan? = nil
     var brokenFiles: [String] = []
+    var examples: [Example] = []
     var current: CurrentFile? = nil
     var overallPercent = 0.0
     var overallETA = 0
@@ -82,6 +111,10 @@ struct RunState {
             if !dryRun && convert > 0 { phase = .converting }
         case let .broken(path):
             brokenFiles.append(path)
+        case let .example(percentiles, source, estimated, low, high, method, duration, info, path):
+            examples.append(Example(percentiles: percentiles, sourceBytes: source, estimatedBytes: estimated,
+                                    lowBytes: low, highBytes: high, method: method,
+                                    durationSeconds: duration, info: info, path: path))
         case let .file(index, count, duration, bytes, info, path):
             phase = .converting
             current = CurrentFile(index: index, count: count, path: path, info: info,
@@ -145,6 +178,9 @@ struct RunState {
             outcome = .failed(exitStatus == 0 ? last : "\(last) (exit status \(exitStatus))")
         }
     }
+
+    /// Preview: the plan is known and example videos are being test-encoded.
+    var isEstimating: Bool { return dryRun && phase == .scanning && (plan?.convert ?? 0) > 0 }
 
     var isRunning: Bool { return phase != .finished }
 
