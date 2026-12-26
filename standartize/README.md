@@ -256,6 +256,10 @@ open ~/Applications/"Video Standardizer.app"
 app; `--zip` also writes a zip you can copy to another Mac. The app is signed
 ad hoc, so on another Mac the first launch needs right-click → **Open**.
 
+**Which version is running?** *Video Standardizer → About Video Standardizer* shows e.g. `Version 1.1.8 (4767baf)`: the last
+number is the count of commits that changed `standartize/`, so it rises with every change, and the code in brackets is the
+commit it was built from. The number comes from `app/VERSION` plus git.
+
 **How it works:** the app starts the bundled script with `--yes` and
 `STD_EVENTS=1` and passes the parameters as the `STD_*` variables above. It
 reads one event line per step:
