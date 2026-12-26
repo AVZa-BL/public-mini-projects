@@ -207,6 +207,8 @@ struct ContentView: View {
                     Text("Already-standard videos are skipped, so you can stop and start again at any time.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Text(verbatim: "Version " + AppInfo.versionString(info: Bundle.main.infoDictionary))
+                    .font(.caption2).foregroundStyle(.tertiary).textSelection(.enabled)
             }
             Spacer()
             if busy {

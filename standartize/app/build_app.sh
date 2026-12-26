@@ -95,4 +95,10 @@ if [ "$INSTALL" = "1" ]; then
   rm -rf "$HOME/Applications/Video Standardizer.app"
   ditto "$APP" "$HOME/Applications/Video Standardizer.app"
   echo "Installed: $HOME/Applications/Video Standardizer.app"
+  # "open" only brings an already running copy to the front, so the old version would stay in use.
+  if pgrep -f "Video Standardizer.app/Contents/MacOS/VideoStandardizer" >/dev/null 2>&1; then
+    echo
+    echo "NOTE: Video Standardizer is still open and is the OLD version."
+    echo "      Quit it (Cmd+Q) and open it again to use the one just installed."
+  fi
 fi
