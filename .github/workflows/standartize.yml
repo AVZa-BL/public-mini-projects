@@ -48,6 +48,21 @@ jobs:
       - name: Run behavioral tests
         run: ./standartize/tests/test_standardize.sh
 
+  standardize-tests-macos:
+    # The Linux job has neither the system bash 3.2 nor macOS tools (stat, ps, tail).
+    name: Behavioral tests (macOS, system bash)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: brew install ffmpeg
+
+      - name: Run behavioral tests
+        run: ./standartize/tests/test_standardize.sh
+
   build-app:
     # The Linux job compiles only Sources/Core; the SwiftUI window code is
     # proven only by building the app on macOS.

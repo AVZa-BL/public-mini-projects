@@ -14,7 +14,8 @@ enum StdEvent: Equatable {
     case example(percentiles: [Int], sourceBytes: Int64, estimatedBytes: Int64, lowBytes: Int64, highBytes: Int64,
                  method: String, durationSeconds: Int, info: String, path: String)
     case file(index: Int, count: Int, durationSeconds: Int, bytes: Int64, info: String, path: String)
-    case progress(percent: Double, position: Int, duration: Int, speed: Double,
+    /// `index` is the FILE index the line belongs to (0: older script, one video at a time).
+    case progress(index: Int, percent: Double, position: Int, duration: Int, speed: Double,
                   overallPercent: Double, overallETA: Int, fileETA: Int)
     case result(index: Int, status: String, sourceBytes: Int64, outputBytes: Int64,
                 elapsed: Int, speed: Double, originalDeleted: String, path: String, reason: String,
@@ -53,7 +54,7 @@ enum EventParser {
         case "FILE":
             return .file(index: n(1), count: n(2), durationSeconds: n(3), bytes: big(4), info: s(5), path: s(6))
         case "PROG":
-            return .progress(percent: d(1), position: n(2), duration: n(3), speed: d(4),
+            return .progress(index: n(8), percent: d(1), position: n(2), duration: n(3), speed: d(4),
                              overallPercent: d(5), overallETA: n(6), fileETA: n(7))
         case "RESULT":
             return .result(index: n(1), status: s(2), sourceBytes: big(3), outputBytes: big(4),

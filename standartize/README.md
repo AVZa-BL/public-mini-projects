@@ -106,7 +106,7 @@ settings:
 ```
 
 It shows the same plan and waits at `Type YES to start:`. Type `YES` in
-capitals; anything else cancels. It then converts file by file and deletes
+capitals; anything else cancels. It then converts the videos, two at a time by default, and deletes
 each original only after its output has passed validation (see below). You can
 stop with **Ctrl+C** at any time and re-run later: finished files are skipped.
 
@@ -133,6 +133,7 @@ arguments are used.
 | `--encoder x264` | Use the software encoder (`libx264`, CRF 20). It is slower (speed on your Mac not measured) and usually makes smaller files. |
 | `--size WxH` | Another output size, e.g. `--size 1920x1080` (see [Other standards](#other-standards)). |
 | `--fps N` | Another frame rate, e.g. `--fps 60`. |
+| `--jobs N` | Convert `N` videos at the same time, 1–16 (default 2; see [Several videos at once](#several-videos-at-once)). |
 | `--only-list FILE` | Process only the videos listed in `FILE`, one path per line, relative to the source folder (as in the CSV and events). Unlisted videos are not scanned or touched. Used by the app's **Retry failed**. Example: `grep ',FAILED_' run.csv \| cut -d'"' -f2 \| sed "s#^$SRC/##" > retry.txt` |
 | `-h`, `--help` | Show the built-in help. |
 
@@ -154,6 +155,7 @@ All settings can also come from environment variables. The app uses these:
 | `STD_VBR_FACTOR_PCT` | `125` | Hardware encoder: output bitrate = source bitrate × this % … |
 | `STD_VBR_MIN_K`, `STD_VBR_MAX_K` | `1500`, `5000` | … limited to this range in kb/s |
 | `STD_X264_CRF` | `20` | Quality for `--encoder x264` (0–51, lower = better and larger) |
+| `STD_JOBS` | `2` | Videos converted at the same time, 1–16 (`--jobs`) |
 | `STD_NO_GROW` | `0` | `1`: the video bitrate is never above the source's, even below `STD_VBR_MIN_K`, so a low-bitrate source is not inflated (x264: caps `-maxrate`). The new file can still be slightly bigger, because audio is re-encoded at the chosen bitrate. |
 
 The plan also prints **Predicted new size**: duration × (video + audio
@@ -166,6 +168,23 @@ Invalid values (odd sizes, `29.97` fps, `9000`–`5000` kb/s…) stop the script
 with exit code 2 before anything is touched. The "already standard" check, the
 validation and the `name_<height>p<fps>.mp4` suffix all follow the chosen
 standard.
+
+### Several videos at once
+
+```bash
+./Standardize-720p30-macOS-v1.sh --jobs 3 "/videos" "/logs"
+```
+
+Two videos are converted at the same time by default; `--jobs 1` is one after the other. In the app, set **At the same time**.
+
+* **Safety is the same:** each video has its own temp file and is checked on its own. Replacing and deleting originals is still
+  done one file at a time.
+* **Same-named sources** (`clip.mov` + `clip.mkv`) get different names; the one that finishes first gets `clip.mp4`.
+* **Disk space:** a video starts only if there is room for it, for those already running, and for the 10 GB reserve.
+  If running videos are in the way, it waits for them.
+* **How many:** more is faster only until the encoder, the processor or the drive is the limit. x264 already uses all processor
+  cores for one video, so it gains less. To find the best number for your Mac, time the same folder with
+  `--keep-originals` and different `--jobs` values.
 
 ### Common errors
 
@@ -200,7 +219,8 @@ Type YES to start: YES
   OK  331 MB -> 412 MB  in 00:02:43 (9.0x)  original: replaced  -> AR/The Sharok/589188_720p_of---thesharok8.mp4
 ```
 
-* **Per file:** progress bar, position / duration, encoding speed and time left.
+* **Per file:** progress bar, position / duration, encoding speed and time left. With several videos running, one line shows
+  the overall bar and then `#number percent speed` for each of them.
 * **Overall:** file counter, percentage by video duration, and time left
   based on the average speed so far.
 * The script keeps the Mac awake (`caffeinate`) while it runs.
@@ -217,12 +237,12 @@ script, bundled inside the app, so every safety rule below applies unchanged.
 | Area | What it does |
 |------|--------------|
 | **Target** | *Videos*: the folder to convert. Use **Choose…** or drop a folder on the window. *Logs*: where the `.log`/`.csv` go (default `~/Library/Logs/Video Standardizer`). |
-| **Parameters** | Resolution (480p · 720p · 1080p · 1440p · 4K), frame rate (24 · 25 · 30 · 50 · 60), encoder (hardware / x264), video quality (bitrate rule and range, or the x264 CRF slider), audio bitrate, **Size** (*Never above the source bitrate*, `STD_NO_GROW=1`), and originals (delete after checks / keep as `name_720p30.mp4`). Choosing a resolution or frame rate resets the bitrate range to a sensible default (+50 % above 30 fps). All settings are remembered. |
+| **Parameters** | Resolution (480p · 720p · 1080p · 1440p · 4K), frame rate (24 · 25 · 30 · 50 · 60), encoder (hardware / x264), **At the same time** (1–8 videos at once, `STD_JOBS`), video quality (bitrate rule and range, or the x264 CRF slider), audio bitrate, **Size** (*Never above the source bitrate*, `STD_NO_GROW=1`), and originals (delete after checks / keep as `name_720p30.mp4`). Choosing a resolution or frame rate resets the bitrate range to a sensible default (+50 % above 30 fps). All settings are remembered. |
 | **Preview** | Dry run: scans and shows the plan (to convert, already standard, unreadable, predicted size of the new files, estimated time), then **example videos** at the 50/75/90/95/99th size percentile with their estimated output size under the selected settings (see [Preview first](#2-preview-first-changes-nothing)). Changes nothing. |
 | **Start** | Converts. With *Delete originals* it asks for confirmation first. |
-| **Progress** | Scan progress, then an overall bar (files, % of total video time, time left), the current file with its own bar, speed and time left, ✓/✗ counters, failures grouped by cause with what to do about each (see *Reason codes* below), a list of finished files with sizes or the reason for a failure, unreadable files (also after real runs), and **Open Log / Open CSV / Show Logs Folder / ffmpeg Errors**. *Script output* shows the raw text. The Dock icon shows the overall %. |
+| **Progress** | Scan progress, then an overall bar (files, % of total video time, time left), every video in progress with its own bar, speed and time left, ✓/✗ counters, failures grouped by cause with what to do about each (see *Reason codes* below), a list of finished files with sizes or the reason for a failure, unreadable files (also after real runs), and **Open Log / Open CSV / Show Logs Folder / ffmpeg Errors**. *Script output* shows the raw text. The Dock icon shows the overall %. |
 | **Retry failed** | After a run with failures, runs again on only the failed files (current settings; the list is saved as `retry_failed_<time>.txt` in the log folder and passed with `--only-list`). |
-| **Stop** (⌘.) | Stops after cleaning up: the file in progress keeps its original and its half-written copy is deleted. **Start** again continues where it stopped. Quitting during a run asks first and does the same. |
+| **Stop** (⌘.) | Stops after cleaning up: videos in progress keep their originals and their half-written copies are deleted. **Start** again continues where it stopped. Quitting during a run asks first and does the same. |
 
 **Build and install** (needs only the Xcode Command Line Tools, `xcode-select --install`):
 
@@ -248,7 +268,7 @@ reads one event line per step:
 | `BROKEN` | path |
 | `EXAMPLE` | percentiles ("90,95,99"), bytes, estimated_bytes, low_bytes, high_bytes, method (`sample` · `whole` · `bitrate` = no test encode possible), duration_s, "codec/audio,WxH,fps", path (dry run only) |
 | `FILE` | index, count, duration_s, bytes, "codec/audio,WxH,fps", path |
-| `PROG` | file_%, position_s, duration_s, speed_x, overall_%, overall_eta_s, file_eta_s |
+| `PROG` | file_%, position_s, duration_s, speed_x, overall_%, overall_eta_s, file_eta_s, index (of the `FILE` line; one `PROG` line per running video) |
 | `RESULT` | index, status, src_bytes, out_bytes, elapsed_s, speed_x, original_deleted, path, reason, reason_code |
 | `SUMMARY` | converted, failed, skipped, broken, bytes_in, bytes_out, elapsed_s, log, csv, error_log |
 | `DONE` | dryrun · nothing · empty · complete · stopped · cancelled, log, csv |
@@ -278,7 +298,7 @@ files; the run summary also prints failures "by reason"):
 scan ─► already standard? ──yes──► SKIP (never touched)
           │no
           ▼
-   encode to "<name>.__std720tmp__.mp4"
+   encode to "<name>.<number>.__std720tmp__.mp4"   (up to --jobs videos at once)
           │
           ▼
    validate ──fail──► delete temp file, KEEP ORIGINAL, log reason
@@ -321,11 +341,11 @@ of the script.
 
 | Situation | Behaviour |
 |-----------|-----------|
-| **Ctrl+C**, closing the window, or `kill` | ffmpeg is stopped (by PID), the partial temp file is deleted, the original stays, exit code `130`. Re-run to continue. |
+| **Ctrl+C**, closing the window, or `kill` | every running ffmpeg is stopped (by PID), the partial temp files are deleted, the originals stay, exit code `130`. Re-run to continue. |
 | Script crashed / Mac lost power | The next run deletes leftover `*.__std720tmp__.mp4` files (and `*.__std1080tmp__.mp4` from v1.1; only its own) before starting. |
 | Two runs at the same time | Blocked by a lock (`<log dir>/.standardize.lock`). A stale lock from a dead process is cleared automatically. |
 | Unreadable / corrupt source | Listed in the plan, logged as `FAILED_UNREADABLE`, never touched. |
-| Low disk space | Before each file the script checks that there is room for the expected output plus a **10 GB reserve**. If not, the file is skipped (`FAILED_NOSPACE`). |
+| Low disk space | Before each file the script checks that there is room for the expected output, those of the videos already running, and a **10 GB reserve**. If running videos are in the way it waits for them; if there is still no room, the file is skipped (`FAILED_NOSPACE`). |
 | Drive disconnected mid-run | Detected before the next file; the run stops cleanly. |
 | Name collision (`a.mkv` + `a.mp4`) | The converted `a.mkv` becomes `a_720p30.mp4`; nothing is overwritten. |
 | Temp files from **other/older** scripts (`*__standardizing__*`) | Listed in the plan as leftovers and ignored. Review and delete them by hand. |
@@ -388,10 +408,10 @@ swiftc -o /tmp/core-tests app/Sources/Core/*.swift app/Tests/CoreTests/main.swif
 
 The test builds small synthetic videos with ffmpeg in a temp folder (1080p,
 4K60, portrait without audio, MKV/AVI/MOV, a name collision, unicode and `[ ]`
-in paths, a corrupt file, a truncated file) and checks 100+ behaviours:
+in paths, a corrupt file, a truncated file) and checks 110+ behaviours:
 dry-run immutability, conversion results, deletion rules, skip logic, re-run
 no-op, validation failure, `--keep-originals`, the lock, interruption
-cleanup, custom standards (`STD_*`, `--size`, `--fps`), refusal of invalid
+cleanup, several videos at once, custom standards (`STD_*`, `--size`, `--fps`), refusal of invalid
 settings, and the app's event lines. It takes about 3 minutes. The app's core
 tests (30 checks) need no ffmpeg. CI runs it with ShellCheck on every push
 (`.github/workflows/standartize.yml`), together with the app's core tests and

@@ -116,7 +116,7 @@ check "legacy 1080p temp file cleaned up"     [ ! -e "$SRC/leftover.__std1080tmp
 check "CSV: 4 CONVERTED rows"                 [ "$(grep -c ',CONVERTED,' "$CSV")" = 4 ]
 check "CSV: FAILED_UNREADABLE row"            csv_has "$CSV" "FAILED_UNREADABLE"
 check "CSV: SKIPPED_COMPLIANT row"            csv_has "$CSV" "SKIPPED_COMPLIANT"
-check "progress bar was printed"              grep -q "file ETA" "$WORK/out.txt"
+check "progress line was printed"             grep -q "\] .*%.* ETA [0-9]" "$WORK/out.txt"
 check "relative paths shown (glob-safe)"      grep -q "\] sub dir/a1080.mkv" "$WORK/out.txt"
 check "lock released after run"               [ ! -d "$LOGS/.standardize.lock" ]
 
@@ -168,7 +168,8 @@ rm -f "$V2/other.mp4"
 # ---------------------------------------------------------------------------
 echo "== 5. --keep-originals"
 V3="$WORK/v3"; mkdir -p "$V3"; cp "$WORK/full.mp4" "$V3/clip.mp4"; cp "$SRC/compliant.mp4" "$V3/other.mkv" 2>/dev/null
-run --yes --keep-originals "$V3" "$LOGS"
+run --yes --jobs 1 --keep-originals "$V3" "$LOGS"
+check "one video: progress line with file ETA" grep -q "file ETA" "$WORK/out.txt"
 check "original mp4 kept"                     [ -e "$V3/clip.mp4" ] && [ "$(props "$V3/clip.mp4" | cut -d, -f2)" = 1920 ]
 check "standard copy created"                 is_std "$V3/clip_720p30.mp4"
 run --yes --keep-originals "$V3" "$LOGS"
@@ -200,7 +201,7 @@ check "exit code 130 on interrupt"            [ "$RC" = 130 ]
 check "original intact after interrupt"       [ "$(wc -c < "$V5/[x] long.mp4")" = "$LONG_SIZE" ]
 check "partial temp file removed"             no_tmp_left "$V5"
 check "lock released after interrupt"         [ ! -d "$LOGS/.standardize.lock" ]
-check "no ffmpeg left running on it"          sh -c '! pgrep -f "[l]ong[.]__std720tmp__" >/dev/null'
+check "no ffmpeg left running on it"          sh -c '! pgrep -f "[l]ong[.][0-9]*[.]__std720tmp__" >/dev/null'
 
 # ---------------------------------------------------------------------------
 echo "== 8. custom standard (settings from the app / --size --fps)"
@@ -216,7 +217,7 @@ check "a 1080p60 file is not 480p24-compliant" [ "$(props "$V6/clip_1080p60.mp4"
 echo "== 9. invalid settings are refused before anything changes"
 V7="$WORK/v7"; mkdir -p "$V7"; cp "$WORK/full.mp4" "$V7/clip.mp4"
 BEFORE="$(snapshot "$V7")"
-for bad_env in "STD_WIDTH=1281" "STD_FPS=29.97" "STD_FPS=0" "STD_AUDIO_BITRATE=loud" "STD_VBR_MIN_K=9000" "STD_X264_CRF=99" "STD_NO_GROW=yes"; do
+for bad_env in "STD_WIDTH=1281" "STD_FPS=29.97" "STD_FPS=0" "STD_AUDIO_BITRATE=loud" "STD_VBR_MIN_K=9000" "STD_X264_CRF=99" "STD_NO_GROW=yes" "STD_JOBS=0" "STD_JOBS=two"; do
   env "$bad_env" "$SCRIPT" --yes "$V7" "$LOGS" >"$WORK/out.txt" 2>&1; r=$?
   check "refuses $bad_env (exit 2)"           [ "$r" = 2 ]
 done
@@ -234,7 +235,7 @@ check "PROG events"                           ev "PROG"
 check "RESULT CONVERTED"                      grep -q $'^@@RESULT\t1\tCONVERTED\t' "$WORK/out.txt"
 check "SUMMARY event"                         ev "SUMMARY"
 check "DONE complete"                         grep -q $'^@@DONE\tcomplete\t' "$WORK/out.txt"
-check "no terminal progress bar in event mode" not_grep "file ETA" "$WORK/out.txt"
+check "no terminal progress bar in event mode" not_grep " ETA [0-9]" "$WORK/out.txt"
 STD_EVENTS=1 run --yes "$V7" "$LOGS"
 check "DONE nothing on re-run"                grep -q $'^@@DONE\tnothing' "$WORK/out.txt"
 run --yes "$V7" "$LOGS"
@@ -288,6 +289,47 @@ for _ in $(seq 1 60); do [ -n "$(find "$WORK" -maxdepth 1 -name 'stdconv-sample.
 kill -TERM "$PID"; wait "$PID"; RC=$?
 check "stop during test encodes exits 130"    [ "$RC" = 130 ]
 check "stop removes the test-encode file"     [ -z "$(find "$WORK" -maxdepth 1 -name 'stdconv-sample.*')" ]
+check "stop releases the lock"                [ ! -d "$LOGS/.standardize.lock" ]
+
+# ---------------------------------------------------------------------------
+echo "== 13. several videos at the same time"
+V10="$WORK/v10"; mkdir -p "$V10"
+# three sources with one stem: they must end up in three different files
+gen "$V10/clip.mov" 640x360 25 6 libx264
+gen "$V10/clip.mkv" 640x360 25 7 libx264
+gen "$V10/clip.avi" 640x360 25 8 mpeg4
+cp "$V2/half.mp4" "$V10/half.mp4"                            # fails validation next to good ones
+gen "$V10/last.mkv" 640x360 25 3 libx264 none
+# most videos running at once, from the order of FILE (+1) and RESULT (-1) events
+peak() { awk -F'\t' '$1=="@@FILE"{n++; if(n>m)m=n} $1=="@@RESULT"{n--} END{print m+0, n+0}' "$WORK/out.txt"; }
+secs() { ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null | awk '{printf "%d", $1+0.5}'; }
+STD_EVENTS=1 run --yes --jobs 3 "$V10" "$LOGS"
+CSV="$(newest "$LOGS" '*.csv')"
+check "never more than 3 at once, all finished" [ "$(peak)" = "3 0" ]
+check "exit 1: one of them failed"            [ "$(rc)" = 1 ]
+check "same-stem sources give three files"    [ "$(for f in "$V10"/clip*.mp4; do secs "$f"; echo; done | sort -n | tr '\n' ' ')" = "6 7 8 " ]
+check "same-stem originals deleted"           [ ! -e "$V10/clip.mov" ] && [ ! -e "$V10/clip.mkv" ] && [ ! -e "$V10/clip.avi" ]
+check "the failed one is kept, unchanged"     [ "$(wc -c < "$V10/half.mp4")" = "$HALF_SIZE" ]
+check "CSV: one row per video"                [ "$(grep -c ',CONVERTED,' "$CSV") $(grep -c ',FAILED_VALIDATION,' "$CSV") $(wc -l < "$CSV" | tr -d ' ')" = "4 1 6" ]
+check "RESULT numbers are 1-5, once each"     [ "$(grep '^@@RESULT' "$WORK/out.txt" | cut -f2 | sort -n | tr '\n' ' ')" = "1 2 3 4 5 " ]
+check "PROG names more than one video"        [ "$(grep '^@@PROG' "$WORK/out.txt" | cut -f9 | sort -u | wc -l)" -gt 1 ]
+check "no temp files left"                    no_tmp_left "$V10"
+
+V11="$WORK/v11"; mkdir -p "$V11"
+gen "$V11/one.mkv" 640x360 25 3 libx264; gen "$V11/two.mkv" 640x360 25 3 libx264
+STD_EVENTS=1 run --yes --jobs 1 --keep-originals "$V11" "$LOGS"
+check "--jobs 1 converts one at a time"       [ "$(peak)" = "1 0" ]
+
+for n in 1 2 3; do cp "$V5/[x] long.mp4" "$V11/long$n.mp4"; done
+BEFORE="$(snapshot "$V11")"
+"$SCRIPT" --yes --jobs 3 --keep-originals "$V11" "$LOGS" >"$WORK/int.txt" 2>&1 &
+PID=$!
+for _ in $(seq 1 120); do [ "$(find "$V11" -name '*__std720tmp__*' | wc -l)" -ge 3 ] && break; sleep 0.25; done
+check "three conversions were running"        [ "$(find "$V11" -name '*__std720tmp__*' | wc -l)" -eq 3 ]
+kill -TERM "$PID"; wait "$PID"; RC=$?
+check "stop with three running exits 130"     [ "$RC" = 130 ]
+check "stop leaves every file as it was"      [ "$BEFORE" = "$(snapshot "$V11")" ]
+check "stop ends every ffmpeg"                sh -c '! pgrep -f "[l]ong[0-9][.][0-9]*[.]__std720tmp__" >/dev/null'
 check "stop releases the lock"                [ ! -d "$LOGS/.standardize.lock" ]
 
 # ---------------------------------------------------------------------------
