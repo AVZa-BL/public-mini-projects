@@ -73,6 +73,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0    # the version number counts commits
 
       - name: Build the app (Apple silicon)
         run: standartize/app/build_app.sh --arch arm64
@@ -81,5 +83,7 @@ jobs:
         run: |
           APP="standartize/app/build/Video Standardizer.app"
           cmp "$APP/Contents/Resources/Standardize-720p30-macOS-v1.sh" standartize/Standardize-720p30-macOS-v1.sh
+          "$APP/Contents/MacOS/VideoStandardizer" --version | tee "$RUNNER_TEMP/version.txt"
+          grep -q "^$(cat standartize/app/VERSION).$(git rev-list --count HEAD -- standartize) ($(git rev-parse --short HEAD))" "$RUNNER_TEMP/version.txt"
           lipo -archs "$APP/Contents/MacOS/"*
           codesign --verify --deep --strict "$APP"

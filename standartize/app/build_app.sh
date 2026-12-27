@@ -3,10 +3,13 @@
 # stock toolchain (Xcode or the Command Line Tools) and bundles the current
 # standartize/Standardize-720p30-macOS-v1.sh. macOS only.
 #
-#   ./build_app.sh                      # version from app/VERSION, both architectures
+#   ./build_app.sh                      # both architectures
 #   ./build_app.sh --arch arm64         # Apple silicon only (faster)
 #   ./build_app.sh --install            # also copy the app to ~/Applications
 #   ./build_app.sh --zip                # also write Video-Standardizer-<version>.zip
+#
+# Version: "<app/VERSION>.<number of commits that changed standartize/>", so every
+# change gives a higher number. Raise app/VERSION by hand for big steps.
 #
 # Output: app/build/Video Standardizer.app
 set -euo pipefail
@@ -14,7 +17,7 @@ set -euo pipefail
 APP_DIR=$(cd "$(dirname "$0")" && pwd)
 PROJECT_DIR=$(dirname "$APP_DIR")
 SCRIPT_NAME="Standardize-720p30-macOS-v1.sh"
-VERSION=$(tr -d ' \n' < "$APP_DIR/VERSION")
+VERSION="$(tr -d ' \n' < "$APP_DIR/VERSION").$(git -C "$PROJECT_DIR" rev-list --count HEAD -- . 2>/dev/null || echo 0)"
 BUILD=""
 OUT="$APP_DIR/build"
 ARCHS="arm64 x86_64"
@@ -22,7 +25,7 @@ MIN_MACOS="13.0"
 ZIP=0
 INSTALL=0
 
-usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
