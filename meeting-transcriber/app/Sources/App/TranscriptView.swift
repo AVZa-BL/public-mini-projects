@@ -17,6 +17,8 @@ struct TranscriptList: View, Equatable {
     let follow: Bool
     let reduceMotion: Bool
     let emptyText: String
+    /// The first copies whose folded copies are shown (RepeatFold), by row id.
+    @State private var unfolded: Set<Int> = []
 
     static func == (a: TranscriptList, b: TranscriptList) -> Bool {
         // The first and the last line too: the next job's seeded RunState can have the same revision and count (O(1)).
@@ -32,8 +34,22 @@ struct TranscriptList: View, Equatable {
         return lines.filter { ($0.note ?? $0.text).localizedCaseInsensitiveContains(needle) || ($0.speaker ?? "").localizedCaseInsensitiveContains(needle) }
     }
 
+    /// Repeated copies folded into their first (RepeatFold, as mt.py's text files): how many times each first copy comes,
+    /// and the rows of the copies folded away. Not while a search is on: then every match is shown.
+    private func folding() -> (copies: [Int: Int], hidden: Set<Int>) {
+        guard filter.trimmingCharacters(in: .whitespaces).isEmpty else { return ([:], []) }
+        var copies: [Int: Int] = [:]
+        var hidden: Set<Int> = []
+        for (first, later) in RepeatFold.runs(lines) {
+            copies[lines[first].id] = later.count + 1
+            if !unfolded.contains(lines[first].id) { hidden.formUnion(later.map { lines[$0].id }) }
+        }
+        return (copies, hidden)
+    }
+
     var body: some View {
-        let shown = visible
+        let fold = folding()
+        let shown = fold.hidden.isEmpty ? visible : visible.filter { !fold.hidden.contains($0.id) }
         let lastID = shown.last?.id
         ScrollViewReader { proxy in
             ScrollView {
@@ -44,7 +60,11 @@ struct TranscriptList: View, Equatable {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(shown, id: \.id) { line in
-                        TranscriptRow(line: line, translations: translations, timings: timings).equatable()
+                        TranscriptRow(line: line, translations: translations, timings: timings,
+                                      copies: fold.copies[line.id] ?? 1, unfolded: unfolded.contains(line.id)) {
+                            unfolded.formSymmetricDifference([line.id])      // fold or unfold this run
+                        }
+                        .equatable()
                     }
                 }
                 .padding(4)
@@ -79,6 +99,15 @@ struct TranscriptRow: View, Equatable {
     let line: TranscriptLine
     let translations: [String]
     let timings: Bool
+    /// 1, or how many times the line comes when it is the first copy of a folded run (RepeatFold).
+    var copies = 1
+    var unfolded = false
+    var toggleFold: () -> Void = {}
+
+    static func == (a: TranscriptRow, b: TranscriptRow) -> Bool {
+        return a.line == b.line && a.translations == b.translations && a.timings == b.timings && a.copies == b.copies
+            && a.unfolded == b.unfolded
+    }
 
     var body: some View {
         if let note = line.note {
@@ -99,6 +128,17 @@ struct TranscriptRow: View, Equatable {
                         Image(systemName: "questionmark.circle").font(.caption).foregroundStyle(Palette.doubtful)
                             .help(DoubtSign.help(line.doubt))
                             .accessibilityLabel(DoubtSign.help(line.doubt))
+                    }
+                    if copies > 1 {
+                        // The later copies stay in transcript.json; the text files fold them the same way, with a note.
+                        let help = unfolded ? "Fold the \(copies - 1) later copies back into this line"
+                            : "This line comes \(copies) times from this voice, each within 10 minutes of the last: show the \(copies - 1) later copies"
+                        Button(action: toggleFold) {
+                            Text("×\(copies)").font(.caption.monospacedDigit())
+                        }
+                        .buttonStyle(.borderless)
+                        .help(help)
+                        .accessibilityLabel(help)
                     }
                     Text(line.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(TranscriptRow.textColor(line))

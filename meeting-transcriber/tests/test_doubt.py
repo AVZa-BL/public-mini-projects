@@ -217,6 +217,34 @@ def test_the_note_says_how_many_lines_are_marked():
     assert mt.doubt_note(3, (2, 2)).startswith("3 lines on track 2 marked doubtful: Whisper may have made them up")
 
 
+
+# ---------- repeated copies folded in the text files (1.23.0) ----------
+def test_repeated_copies_of_one_voice_fold_into_the_first_in_the_text_files():
+    said = "Nu uitați să vă abonați"
+    lines = [line(0, 2, said, speaker="Them"), line(300, 302, "Something else entirely here", speaker="Them"),
+             line(310, 312, "nu uitați, să vă abonați!", speaker="Them"),    # the same words (outro_key)
+             line(320, 322, said, speaker="You"),                             # marked on the track, but another voice
+             line(599, 601, said, speaker="Them"),
+             *[line(t, t + 1, "Thank you.") for t in (900, 905, 910)],        # under 3 words: no sign, never folded
+             *[line(t, t + 2, said, speaker="Them") for t in (1300, 1500, 1700)]]   # 701 s after the last copy: a new run
+    mt.mark_doubt(lines)
+    assert mt.fold_repeats(lines) == {0: [2, 4], 8: [9, 10]}
+    edge = [line(t, t + 1, x, doubt=["repeated-short"]) for t, x in ((0, "a b c"), (600, "A, b c!"), (1201, "a b c"))]
+    assert mt.fold_repeats(edge) == {0: [1]}                                 # 600 s is within, 601 s starts anew
+    note = "# [00:00:00] The line above comes 3 times, the last at 00:09:59: its 2 later copies are folded into it " \
+           "(transcript.json keeps every copy)\n"
+    text = mt.render({"lines": lines}, fold=True)
+    assert text.startswith(f"[00:00:00] [en] <Them> {said}\n{note}[00:05:00] [en] <Them> Something else entirely here\n"
+                           f"[00:05:20] [en] <You> [doubtful: copy, repeated] {said}\n[00:15:00] [en] Thank you.\n")
+    assert text.endswith(f"[00:21:40] [en] <Them> {said}\n# [00:21:40] {mt.fold_note(3, 1700)}\n")
+    assert text.count("\n") == len(lines) - 4 + 2
+    translated = mt.render({"lines": lines}, [f"T{i}" for i in range(len(lines))], fold=True)
+    assert translated.startswith(f"[00:00:00] [en] <Them> T0\n{note}[00:05:00] [en] <Them> T1\n")   # the same lines fold
+    assert mt.render({"lines": lines}).count("\n") == len(lines)                   # unfolded unless asked
+    assert mt.fold_note(2, 61) == ("The line above comes 2 times, the last at 00:01:01: its 1 later copy is folded into it "
+                                   "(transcript.json keeps every copy)")
+
+
 # ---------- in a whole run ----------
 class Script:
     """An engine scripted per chunk (a chunk every 20 s; the audio's sample value is its second): segments in English."""
@@ -284,10 +312,12 @@ def test_a_transcription_marks_its_doubtful_lines_live_and_in_every_file(monkeyp
     mt.write_outputs(saved, tmp_path / "out", "m", ["German"])
     transcript = (tmp_path / "out" / "m.transcript.txt").read_text(encoding="utf-8")
     german = (tmp_path / "out" / "m.German.txt").read_text(encoding="utf-8")
-    assert f"[00:00:03] [en] [doubtful: copy, repeated] {SAID}\n" in transcript
-    assert "[00:00:03] [en] [doubtful: copy, repeated] T1\n" in german     # the translation file marks it too
-    assert transcript.count("[doubtful") == german.count("[doubtful") == 1
-    assert Captures.sent and not any("doubtful" in s for s in Captures.sent)   # the translator never sees the mark
+    # The doubtful line is the second of three copies (1.23.0): folded into the first, in the translation file too.
+    folded = f"# [00:00:00] {mt.fold_note(3, 20.5)}\n"
+    assert f"[00:00:00] [en] {SAID}\n{folded}" in transcript and f"[00:00:00] [en] T0\n{folded}" in german
+    assert "[doubtful" not in transcript + german
+    assert "[00:00:03] [en] [doubtful: copy, repeated] T1" in mt.render(saved, mt.translate(saved, "German"))   # unfolded
+    assert Captures.sent and not any("doubtful" in s or "folded" in s for s in Captures.sent)   # nor mark nor note sent
     assert f"# [00:01:10] {mt.doubt_note(1)}\n" in transcript
 
 

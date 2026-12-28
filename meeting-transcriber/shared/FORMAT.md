@@ -29,6 +29,12 @@ The text of a transcript is what `fmt` and `render` write and what `parse_transc
   any other way (`[doubtful:loop]`, `[Doubtful: loop]`) is part of the text. A text that itself starts with
   `[doubtful` gets U+200B in front of it, as a text starting with `<` does, so it is never read as the mark.
   Translation files have the same mark on the same lines. The translator is sent the text alone, never the mark.
+- Since 1.23.0 mt.py's text files fold repeated copies (`fold_repeats`): the lines of one voice with the same words
+  (`outro_key`) and the sign `repeated` or `repeated-short`, each at most 600 s after the copy before it, are written
+  once, as the first copy, with a note after it (`fold_note`):
+  `# [hh:mm:ss] The line above comes 3 times, the last at hh:mm:ss: its 2 later copies are folded into it (transcript.json keeps every copy)`.
+  Translation files fold the same lines. A reader takes it as any other note; `transcript.json` keeps every copy, and the
+  vectors (`render`, `round_trip`) are unfolded. The phones do not fold in version 1.
 
 **Note line:** `# text`, or `# [hh:mm:ss] text` for a timed note.
 - In `transcript.json` an untimed note has `"t": null`. A note with `"t": 0` is timed and is written

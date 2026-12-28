@@ -7152,9 +7152,51 @@ def parse_transcript(text):
     return {"lines": lines, "translations": {}}
 
 
-def render(doc, texts=None):
+# Folding (1.23.0): copies that mark_doubt marked `repeated` (or `repeated-short`) are shown once in the text files. Of
+# the 141 lines the repeat rules flagged in a ghost audit of 58 meetings, none was judged real from the text, but the 7
+# repeated or copied lines checked by ear were all real speech: so the later copies are folded into the first, never
+# deleted (transcript.json keeps every one), and the window folds them too with a "×N" that shows them.
+REPEAT_SIGNS = ("repeated", "repeated-short")
+
+
+def fold_repeats(lines):
+    """The copies to fold: {index of a run's first copy: [indices of its later copies]}. A run is the lines of one voice
+    (`speaker`) with the same text (outro_key) and a REPEAT_SIGNS sign, each at most REPEAT_S after the copy before it;
+    a run of one line folds nothing. The app's RepeatFold does the same."""
+    runs, last = [], {}
+    marked = (i for i, l in enumerate(lines) if "text" in l and l.get("t") is not None and set(REPEAT_SIGNS) & set(l.get("doubt", ())))
+    for i in sorted(marked, key=lambda i: lines[i]["t"]):
+        key = (lines[i].get("speaker") or "", outro_key(lines[i]))
+        run = last.get(key)
+        if run and lines[i]["t"] - lines[run[-1]]["t"] <= REPEAT_S:
+            run.append(i)
+        else:
+            last[key] = [i]
+            runs.append(last[key])
+    return {run[0]: run[1:] for run in runs if len(run) > 1}
+
+
+def fold_note(copies, until):
+    """The note after a folded line's first copy."""
+    return (f"The line above comes {copies} times, the last at {hms(until)}: its {copies - 1} later "
+            f"cop{'y is' if copies == 2 else 'ies are'} folded into it (transcript.json keeps every copy)")
+
+
+def render(doc, texts=None, fold=False):
+    """The transcript text (or a translation's, with `texts`). fold: repeated copies once, with a note (fold_repeats);
+    the text files and `show` fold, transcript.json and the phones' shared vectors do not."""
     names = doc.get("speakers") or {}
-    return "\n".join(fmt(l, t, names) for l, t in zip(doc["lines"], texts or [None] * len(doc["lines"]))) + "\n"
+    lines = doc["lines"]
+    folds = fold_repeats(lines) if fold else {}
+    later = {j for js in folds.values() for j in js}
+    out = []
+    for i, (l, t) in enumerate(zip(lines, texts or [None] * len(lines))):
+        if i in later:
+            continue
+        out.append(fmt(l, t, names))
+        if i in folds:
+            out.append(fmt({"t": l["t"], "note": fold_note(len(folds[i]) + 1, lines[folds[i][-1]]["t"])}))
+    return "\n".join(out) + "\n"
 
 
 def rename_speakers(d, mapping):
@@ -7233,7 +7275,7 @@ def write_outputs(doc, out_dir, stem, targets, transcript=True, protect=None, of
 
     if transcript:
         paths.append(out_dir / f"{stem}.transcript.txt")
-        write_output(paths[-1], render(doc))                    # written first: kept even if a translation fails
+        write_output(paths[-1], render(doc, fold=True))         # written first: kept even if a translation fails
         announce(paths[-1])
     if OUT is not None:
         for src, suffix in audio:
@@ -7252,7 +7294,7 @@ def write_outputs(doc, out_dir, stem, targets, transcript=True, protect=None, of
             print(f"skipped {path}: it is the input file", file=sys.stderr)
             continue
         texts = translate(doc, lang, offline, source, checkpoint=data)
-        write_output(path, render(doc, texts))
+        write_output(path, render(doc, texts, fold=True))
         announce(path)
         paths.append(path)
         remember()
@@ -7273,7 +7315,7 @@ def show(d, target, offline=False):
     texts = translate(doc, target, offline) if target else None
     if target:
         _save(d, doc)
-    print(render(doc, texts), end="")
+    print(render(doc, texts, fold=True), end="")
 
 
 def _need_key(targets, offline=False):
