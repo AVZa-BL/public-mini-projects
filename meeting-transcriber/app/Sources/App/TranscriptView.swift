@@ -18,7 +18,7 @@ struct TranscriptList: View, Equatable {
     let reduceMotion: Bool
     let emptyText: String
     /// The first copies whose folded copies are shown (RepeatFold), by row id.
-    @State private var unfolded: Set<Int> = []
+    @StateObject private var unfolding = Unfolded()
 
     static func == (a: TranscriptList, b: TranscriptList) -> Bool {
         // The first and the last line too: the next job's seeded RunState can have the same revision and count (O(1)).
@@ -42,7 +42,7 @@ struct TranscriptList: View, Equatable {
         var hidden: Set<Int> = []
         for (first, later) in RepeatFold.runs(lines) {
             copies[lines[first].id] = later.count + 1
-            if !unfolded.contains(lines[first].id) { hidden.formUnion(later.map { lines[$0].id }) }
+            if !unfolding.rows.contains(lines[first].id) { hidden.formUnion(later.map { lines[$0].id }) }
         }
         return (copies, hidden)
     }
@@ -61,8 +61,8 @@ struct TranscriptList: View, Equatable {
                     }
                     ForEach(shown, id: \.id) { line in
                         TranscriptRow(line: line, translations: translations, timings: timings,
-                                      copies: fold.copies[line.id] ?? 1, unfolded: unfolded.contains(line.id)) {
-                            unfolded.formSymmetricDifference([line.id])      // fold or unfold this run
+                                      copies: fold.copies[line.id] ?? 1, unfolded: unfolding.rows.contains(line.id)) {
+                            unfolding.rows.formSymmetricDifference([line.id])      // fold or unfold this run
                         }
                         .equatable()
                     }
@@ -91,6 +91,12 @@ struct TranscriptList: View, Equatable {
             withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id, anchor: .bottom) }
         }
     }
+}
+
+/// The rows whose folded copies are shown. An ObservableObject instead of @State: the Command Line Tools (no Xcode)
+/// cannot expand SwiftUI's macro-backed property wrappers.
+final class Unfolded: ObservableObject {
+    @Published var rows: Set<Int> = []
 }
 
 /// One line: time, language, who spoke and the text, then each of `translations` beside it, all in columns of equal
