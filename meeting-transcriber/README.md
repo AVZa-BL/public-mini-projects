@@ -794,6 +794,16 @@ those numbers count, so how many doubtful lines are bad in a new transcript is n
 and mark lines by the signs in the text and times alone (`loop`, `fast`, `quick`, `copy`, `repeated`): their speech detectors
 give no probability per frame.
 
+**Repeated copies are shown once** (1.23.0). When one voice says the same words with the `repeated` sign (3 times or more within
+10 minutes), the text files and `show` keep the first copy and fold the later ones into it, each copy at most 10 minutes after
+the one before; a note under the first copy says how many times the line comes and when the last copy was:
+`# [00:03:12] The line above comes 3 times, the last at 00:09:40: its 2 later copies are folded into it (transcript.json keeps every copy)`.
+Translation files fold the same lines. The window folds them too: the first copy has a **×3** button that shows the later copies
+and folds them again; a search in the transcript shows every match, folded or not, and Copy copies every line.
+Nothing is deleted: `transcript.json` keeps every copy. In a ghost audit of 58 meetings no line the repeat rules flagged was
+judged real from the text, but all 7 repeated or copied lines checked by ear were real speech: folding keeps them a click away
+instead of hiding them. The iPhone and Android apps do not fold yet.
+
 **Live translation, side by side.** With languages chosen under *Also translate to* (`record --live --to Russian`, `follow --to
 Russian`, `--offline` for the local model), every line is translated as soon as it is shown: the line appears first, its
 translation a moment later beside it. The transcript pane shows the text and, beside it, every translation, one column each, under
@@ -1197,7 +1207,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.22.0.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.23.0.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1237,6 +1247,9 @@ Claude too; the note at the end counts both.
 `--claude-model` and `--claude-effort` on every command that translates, `MT_CLAUDE_EFFORT` beside `MT_CLAUDE_MODEL`, and two
 menus in the Mac app; a translation is reused only by the same model at the same effort. An effort needs the `anthropic`
 package 0.78 or newer.
+1.23.0 shows repeated copies once (see *Repeated copies are shown once*): the text files, `show` and the Mac app fold the later
+copies of a line one voice repeats into the first, with a note in the files and a **×N** button in the window;
+`transcript.json` keeps every copy.
 
 ## Tests
 

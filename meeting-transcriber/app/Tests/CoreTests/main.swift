@@ -85,6 +85,22 @@ if let data = try? Data(contentsOf: coreVectors), let json = try? JSONSerializat
 } else {
     expect(false, "shared/core_vectors.json has constants.doubt_signs (\(coreVectors.path))")
 }
+// Repeated copies folded (1.23.0): the lines and signs of tests/test_doubt.py's folding case, as mark_doubt put them.
+func spoken(_ t: Double, _ text: String, _ speaker: String?, _ doubt: [String]) -> TranscriptLine {
+    return TranscriptLine(t: t, end: t + 2, lang: "en", conf: 0.9, guess: false, speaker: speaker, text: text, note: nil,
+                          live: false, doubt: doubt)
+}
+let said = "Nu uitați să vă abonați"
+let foldLines = [spoken(0, said, "Them", ["repeated"]), spoken(300, "Something else entirely here", "Them", []),
+                 spoken(310, "nu uitați, să vă abonați!", "Them", ["repeated"]), spoken(320, said, "You", ["copy", "repeated"]),
+                 spoken(599, said, "Them", ["repeated"]), spoken(900, "Thank you.", nil, []), spoken(905, "Thank you.", nil, ["copy-short"]),
+                 spoken(910, "Thank you.", nil, ["copy-short"]), spoken(1300, said, "Them", ["repeated"]),
+                 spoken(1500, said, "Them", ["repeated"]), spoken(1700, said, "Them", ["repeated"])]
+expect(RepeatFold.runs(foldLines) == [0: [2, 4], 8: [9, 10]], "fold: one voice's copies, each within 600 s of the last, as mt.py")
+expect(RepeatFold.runs([spoken(0, "a b c", nil, ["repeated-short"]), spoken(600, "A, b c!", nil, ["repeated-short"]),
+                        spoken(1201, "a b c", nil, ["repeated-short"])]) == [0: [1]], "fold: 600 s is within, 601 s starts anew")
+expect(RepeatFold.words("  Straße, ДА-да!_x ") == RepeatFold.words("STRASSE да да _X")
+       && RepeatFold.words("Nu uitați, să vă abonați!") == "nu uitați să vă abonați", "fold: outro_key's words")
 // Several translations side by side, one column each.
 let offered = ["English", "German", "French"]
 expect(TranslationColumns.shown(choices: offered, chosen: nil) == offered, "columns: all on offer until some are picked")
