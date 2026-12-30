@@ -339,7 +339,7 @@ struct ContentView: View {
         ToolbarItemGroup(placement: .navigation) {
             if recording {
                 Button(action: { runner.stopRecording() }) { Label("Stop", systemImage: "stop.circle") }
-                    .help("Stop the recording; its transcription is queued")
+                    .help("Stop transcribing; the final transcription is queued")
                 Button(action: { if runner.recordingPaused { runner.resumeRecording() } else { runner.pauseRecording() } }) {
                     Label(runner.recordingPaused ? "Resume" : "Pause", systemImage: runner.recordingPaused ? "play.circle" : "pause.circle")
                 }
@@ -351,7 +351,7 @@ struct ContentView: View {
             } else {
                 Button(action: startRecordingFromToolbar) { Label("Record", systemImage: "record.circle") }
                     .disabled(!engineReady || !recordProblems.isEmpty)
-                    .help(recordProblems.isEmpty ? "Start a recording with the settings in the Controls column" : recordProblems.joined(separator: " "))
+                    .help(recordProblems.isEmpty ? "Start transcribing with the settings in the Controls column" : recordProblems.joined(separator: " "))
             }
         }
         ToolbarItem(placement: .principal) {
@@ -490,7 +490,7 @@ struct ContentView: View {
         VStack(spacing: 12) {
             Spacer()
             Image(systemName: "waveform").font(.system(size: 44)).foregroundStyle(.secondary)
-            Text("Start a recording or drop audio/video files here").font(.title3)
+            Text("Start transcribing or drop audio/video files here").font(.title3)
             Text(engineReady ? "Choose what to do in the Controls column, or press Record in the toolbar."
                              : "First set up the speech engine in the Controls column.")
                 .foregroundStyle(.secondary)
@@ -907,7 +907,7 @@ struct ContentView: View {
     private var startLabel: String {
         switch prefs.mode {
         case .files: return "Transcribe"
-        case .record: return "Start Recording"
+        case .record: return "Start Transcribing"
         case .translate: return "Translate"
         }
     }
@@ -927,7 +927,7 @@ struct ContentView: View {
                 Spacer()
             }
             if blocked {
-                Text("A recording is in progress; stop it before starting another.").foregroundStyle(.secondary)
+                Text("Transcribing is in progress; stop it before starting again.").foregroundStyle(.secondary)
             } else if engineReady && !problems.isEmpty {
                 Text(problems.joined(separator: " ")).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -999,7 +999,7 @@ struct ContentView: View {
     @ViewBuilder private func recordingSession(_ state: RunState) -> some View {
         let pane = recordingPaneShown(state)
         VStack(alignment: .leading, spacing: 8) {
-            GroupBox("Recording") {
+            GroupBox("Transcribing") {
                 recordingHeader(state)
                     .padding(6)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1043,7 +1043,7 @@ struct ContentView: View {
                     Text(state.stage.isEmpty ? "Saving the recording…" : state.stage)
                 }
             } else {
-                Text(state.outcome == .stopped ? "Recording cancelled: the audio stays in the data folder."
+                Text(state.outcome == .stopped ? "Transcribing cancelled: the audio stays in the data folder."
                      : state.outcome == .completed ? "Recording saved." : "The recording ended with an error.")
             }
         }
@@ -1056,13 +1056,13 @@ struct ContentView: View {
                     HStack {
                         Image(systemName: runner.recordingPaused ? "pause.circle" : "record.circle")
                             .foregroundStyle(runner.recordingPaused ? Color.orange : Color.red)
-                        Text((runner.recordingPaused ? "Paused " : "Recording ")
+                        Text((runner.recordingPaused ? "Paused " : "Transcribing ")
                              + Format.duration(Int(runner.recordedTime(at: context.date) ?? 0)))
                             .font(.system(.title3, design: .monospaced))
                     }
                 }
             } else {
-                Text("Recording…")
+                Text("Transcribing…")
             }
             LevelMeterView(meter: runner.levelMeter)
             Button(runner.recordingPaused ? "Resume" : "Pause") {
@@ -1073,10 +1073,10 @@ struct ContentView: View {
             Button("Extend by 1 h") { runner.extendRecording() }
                 .disabled(!runner.recordingReady)
             Spacer()
-            Button("Stop Recording") { runner.stopRecording() }
+            Button("Stop Transcribing") { runner.stopRecording() }
             Button("Cancel") { flags.confirmCancelRecording = true }
-                .confirmationDialog("Cancel the recording?", isPresented: $flags.confirmCancelRecording, titleVisibility: .visible) {
-                    Button("Cancel Recording", role: .destructive) { runner.cancelRecording() }
+                .confirmationDialog("Cancel transcribing?", isPresented: $flags.confirmCancelRecording, titleVisibility: .visible) {
+                    Button("Cancel Transcribing", role: .destructive) { runner.cancelRecording() }
                     Button("Keep Going", role: .cancel) { }
                 } message: {
                     Text("The audio recorded so far stays in the data folder; nothing is transcribed.")

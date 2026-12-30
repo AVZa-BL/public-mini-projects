@@ -70,7 +70,7 @@ button (a transcription that was begun goes on from its checkpoint), and stored 
 beside the transcript; finished translations are reused) and **Reveal**. In *Transcript files* mode a **Language of plain text files**
 field names the language of text without `[tags]`, which offline translation needs.
 
-**Two things at once.** The window has a **Recording** panel and a **Processing** panel. A recording has its own slot (one at a
+**Two things at once.** The window has a **Transcribing** panel and a **Processing** panel. A recording has its own slot (one at a
 time: the microphone, or the microphone plus the sound the Mac plays); transcriptions and translations are **processing jobs** that
 run one after another in a queue. When a recording stops, its transcription joins the queue, so a new interview can be recorded
 while the last one is still being transcribed, and files or stored meetings can be queued behind it (the waiting jobs are listed
@@ -1207,7 +1207,7 @@ the ffmpeg binaries' GPL) remains your job. This is not legal advice.
 
 ## Version
 
-`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.23.0.
+`VERSION` holds the version (`python3 mt.py --version`, and the app's version), now 1.23.1.
 Bump it when you change the tool or the app. 1.14.0 added the iPhone and Android apps; the phones show the same version, and a
 change to a phone app alone keeps it (its build number tells the builds apart). 1.15.0 adds the MIT licence, THIRD-PARTY.md
 and business use (`--business`, `MT_BUSINESS=1`, the app's *Business use* tick), which keeps NLLB-200 out.
@@ -1250,6 +1250,8 @@ package 0.78 or newer.
 1.23.0 shows repeated copies once (see *Repeated copies are shown once*): the text files, `show` and the Mac app fold the later
 copies of a line one voice repeats into the first, with a note in the files and a **×N** button in the window;
 `transcript.json` keeps every copy.
+1.23.1 names a running session **Transcribing** instead of Recording on the Mac app's buttons, headings and status; the audio
+file is still called the recording.
 
 ## Tests
 

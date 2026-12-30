@@ -1199,7 +1199,7 @@ struct TelemetryStatusBar: View {
     }
 }
 
-/// The toolbar's status capsule: "Recording 12:41 · lag 3 s", "Paused 03:10", "Transcribing · 41 %", "Idle".
+/// The toolbar's status capsule: "Transcribing 12:41 · lag 3 s", "Paused 03:10", "Transcribing · 41 %", "Idle".
 struct ToolbarStatus: View {
     @ObservedObject var store: TelemetryStore
     let recording: Bool
@@ -1214,7 +1214,7 @@ struct ToolbarStatus: View {
                 Image(systemName: paused ? "pause.circle.fill" : "record.circle")
                     .foregroundStyle(paused ? Palette.warningText : Palette.bad)
                 TimelineView(.periodic(from: since, by: 1)) { context in
-                    Text((paused ? "Paused " : "Recording ") + Format.duration(Int(recordedTime(context.date) ?? 0)))
+                    Text((paused ? "Paused " : "Transcribing ") + Format.duration(Int(recordedTime(context.date) ?? 0)))
                         .monospacedDigit()
                 }
                 if let lag = store.recording.transcriptLag {
@@ -1224,7 +1224,7 @@ struct ToolbarStatus: View {
                 }
             } else if recording {
                 Image(systemName: "record.circle").foregroundStyle(Palette.bad)
-                Text("Starting the recording…")
+                Text("Starting to transcribe…")
             }
             if let job = jobText {
                 if recording { Text("·").foregroundStyle(.tertiary) }
